@@ -6,7 +6,7 @@ param(
     [Parameter(ParameterSetName='Check',Mandatory)][switch]$SelfTest,
     [Parameter(ParameterSetName='Sign',Mandatory)][string]$Archive,
     [Parameter(ParameterSetName='Create')][Parameter(ParameterSetName='Sign')]
-    [string]$KeyDirectory = (Join-Path $HOME 'ZapretReleaseKeys')
+    [string]$KeyDirectory = (Join-Path $HOME 'ZapretReleaseKeys-v2')
 )
 $ErrorActionPreference = 'Stop'
 function New-ExclusiveFile([string]$path,[byte[]]$bytes) {
@@ -54,13 +54,29 @@ function New-KeyPassword {
         $show.Add_CheckedChanged({ $field.UseSystemPasswordChar=!$show.Checked })
         $ok=[Windows.Forms.Button]::new()
         $ok.SetBounds(218,198,337,42)
-        $ok.Text='Пароль сохранён, создать ключ'
+        $ok.Text='Пароль сохранён, продолжить'
         $ok.DialogResult='OK'
         $ok.Enabled=$false
         $show.Add_CheckedChanged({ if ($show.Checked) { $ok.Enabled=$true } })
         $form.Controls.AddRange(@($label,$field,$show,$ok))
         if ($form.ShowDialog() -ne 'OK') {throw 'Создание ключа отменено.'}
-        return ,([Text.Encoding]::ASCII.GetBytes($field.Text))
+        $passwordText=$field.Text
+        $field.Clear()
+        $field.ReadOnly=$false
+        $show.Checked=$false
+        $label.Text='Вставьте пароль из менеджера паролей. Ключ будет создан только при полном совпадении всех 32 символов.'
+        $ok.Text='Проверить и создать ключ'
+        $form.ActiveControl=$field
+        do {
+            $form.DialogResult='None'
+            if ($form.ShowDialog() -ne 'OK') {throw 'Создание ключа отменено.'}
+            if ($field.Text -ceq $passwordText) {
+                return ,([Text.Encoding]::ASCII.GetBytes($field.Text))
+            }
+            $field.Clear()
+            $show.Checked=$false
+            $label.Text='Пароли не совпали. Вставьте все 32 символа сохранённого пароля. Чтобы отменить создание ключа, закройте окно.'
+        } while ($true)
     } finally { $form.Dispose() }
 }
 function Read-LauncherInfo([byte[]]$bytes) {

@@ -4,16 +4,26 @@ $ErrorActionPreference = 'Stop'
 if (!$Compiler) { $Compiler = Join-Path (Split-Path $PSScriptRoot) '.tools\inno\ISCC.exe' }
 $zip = Get-Item -LiteralPath $Archive
 if ($zip.Name -cnotmatch '^Zapret-Portable-(?:v\d+\.\d+\.\d+|\d{2,}(?:-\d+)?)\.zip$') { throw 'Unexpected package name.' }
-$output = Join-Path $zip.DirectoryName ($zip.BaseName + '-Setup.exe')
-if (Test-Path -LiteralPath $output) { throw 'Setup already exists.' }
 $stage = Join-Path $PSScriptRoot ('.setup-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($stage) | Out-Null
 try {
-    [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName,$stage)
-    $version = [Version][Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $stage 'ZapretPortable.exe')).FileVersion
+    $payload = Join-Path $stage 'payload'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName,$payload)
+    $version = [Version][Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $payload 'ZapretPortable.exe')).FileVersion
     $v = $version.ToString(3)
     if ($zip.Name.Contains('-v') -and $zip.Name -cne "Zapret-Portable-v$v.zip") { throw 'Version mismatch.' }
-    & $Compiler '/Qp' "/DPayload=$stage" "/DOutput=$($zip.DirectoryName)" "/DBaseName=$($zip.BaseName)" "/DAppSemver=$v" (Join-Path $PSScriptRoot 'setup.iss')
+    $baseName = "Zapret-Portable-Setup-$v"
+    if (!$zip.Name.Contains('-v')) { $baseName = $zip.BaseName + '-Setup' }
+    $output = Join-Path $zip.DirectoryName "$baseName.exe"
+    if (Test-Path -LiteralPath $output) { throw 'Setup already exists. Use a separate directory for each test copy.' }
+    # Keep the build tools and artwork outside the files installed on the user's PC.
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $art = Join-Path $stage 'Artwork.exe'
+    & $csc /nologo /nowarn:0649 /target:exe /codepage:65001 "/out:$art" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'IconBuilder.cs') (Join-Path $PSScriptRoot 'WindowTheme.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Icon compilation failed.' }
+    & $art (Join-Path $stage 'Setup.ico') --setup
+    if ($LASTEXITCODE -ne 0) { throw 'Setup artwork generation failed.' }
+    & $Compiler '/Qp' "/DPayload=$payload" "/DArtwork=$stage" "/DOutput=$($zip.DirectoryName)" "/DBaseName=$baseName" "/DAppSemver=$v" (Join-Path $PSScriptRoot 'setup.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Setup compilation failed.' }
     Get-Item -LiteralPath $output
 } finally {

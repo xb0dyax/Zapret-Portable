@@ -15,6 +15,7 @@ internal sealed class ReleasePackage
     internal const int Limit = 32 * 1024 * 1024;
     internal const string Project = "xb0dyax/Zapret-Portable";
     internal readonly string Version;
+    internal string PreviousLauncher { get; private set; }
     private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
     internal static bool IsVersion(string value)
@@ -114,9 +115,45 @@ internal sealed class ReleasePackage
         return file;
     }
 
+    // The running image may stay locked until the previous process exits. Pass only
+    // the transaction ID and old image digest to its replacement, never a path.
+    private static string Digest(string path)
+    {
+        using (var stream = File.OpenRead(path))
+        using (var hash = SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+    }
+
+    internal static void CleanPrevious(string root, string receipt)
+    {
+        if (receipt == null || !Regex.IsMatch(receipt, @"\A[a-f0-9]{32}:[A-F0-9]{64}\z")) return;
+        var folder = Path.Combine(root, ".zapret-" + receipt.Substring(0, 32));
+        var hash = receipt.Substring(33);
+        var file = Path.Combine(folder, hash + ".old");
+        for (int i = 0; i < 20; i++)
+        {
+            try
+            {
+                if (!File.Exists(file)) return;
+                RejectLink(root);
+                RejectLink(folder);
+                RejectLink(file);
+                if (new FileInfo(file).Length > Limit || Digest(file) != hash) return;
+                File.Delete(file);
+                Directory.Delete(folder); // only if empty
+                return;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            System.Threading.Thread.Sleep(100);
+        }
+    }
+
     internal void Install(string root, bool fresh, Action<string> validate, Action committed)
     {
-        string work = Path.Combine(root, ".zapret-" + Guid.NewGuid().ToString("N"));
+        PreviousLauncher = null;
+        string transaction = Guid.NewGuid().ToString("N");
+        string work = Path.Combine(root, ".zapret-" + transaction);
         var changes = new Stack<Action>();
         var replacements = new List<KeyValuePair<string, string>>();
         var temporary = new List<string>();
@@ -155,6 +192,12 @@ internal sealed class ReleasePackage
                 {
                     if (fresh) throw new IOException("Для установки выберите пустую папку.");
                     var backup = staged + ".old";
+                    if (item.Key == Launcher)
+                    {
+                        var hash = Digest(target);
+                        backup = Path.Combine(work, hash + ".old");
+                        PreviousLauncher = transaction + ":" + hash;
+                    }
                     File.Move(target, backup);
                     old.Add(backup);
                     changes.Push(delegate { File.Move(backup, target); });
@@ -167,6 +210,7 @@ internal sealed class ReleasePackage
         }
         catch
         {
+            PreviousLauncher = null;
             bool restored = true;
             while (changes.Count > 0)
             {

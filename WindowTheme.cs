@@ -226,7 +226,7 @@ internal static class Art
             (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
     }
 
-    internal static void Logo(Graphics g, int size)
+    internal static void Logo(Graphics g, int size, bool showDot = true)
     {
         var state = g.Save();
         g.ScaleTransform(size / 40f, size / 40f);
@@ -239,8 +239,11 @@ internal static class Art
             g.DrawLines(stroke, new[] { new Point(11, 11), new Point(29, 11),
                 new Point(11, 29), new Point(22, 29) });
         }
-        using (var dot = new SolidBrush(Color.FromArgb(119, 251, 215)))
-            g.FillEllipse(dot, 26, 25, 7, 7);
+        if (showDot)
+        {
+            using (var dot = new SolidBrush(Color.FromArgb(119, 251, 215)))
+                g.FillEllipse(dot, 26, 25, 7, 7);
+        }
         g.Restore(state);
     }
 }

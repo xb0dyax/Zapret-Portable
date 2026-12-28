@@ -24,6 +24,7 @@ internal sealed class LogonTrace
 internal static class Program
 {
     internal static ReleasePackage PendingUpdate;
+    private const string UpdateReceipt = "ZAPRET_PORTABLE_PREVIOUS_IMAGE";
 
     internal static void ConfigureInstallation(string action)
     {
@@ -47,8 +48,11 @@ internal static class Program
                 throw new InvalidDataException("Версия файла не совпадает с версией выпуска.");
         }, delegate
         {
-            using (var next = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--after-update")
-                { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) }))
+            var start = new System.Diagnostics.ProcessStartInfo(exe, "--after-update")
+                { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) };
+            if (package.PreviousLauncher != null)
+                start.EnvironmentVariables[UpdateReceipt] = package.PreviousLauncher;
+            using (var next = System.Diagnostics.Process.Start(start))
                 if (next == null) throw new IOException("Не удалось запустить обновление.");
         });
     }
@@ -82,6 +86,14 @@ internal static class Program
                 catch (AbandonedMutexException) { }
             }
             else if (!firstInstance && (startInTray || !Session.Acquire(instance))) return;
+            Task cleanup = null;
+            if (args.Length == 1 && args[0] == "--after-update")
+            {
+                string receipt = Environment.GetEnvironmentVariable(UpdateReceipt);
+                Environment.SetEnvironmentVariable(UpdateReceipt, null, EnvironmentVariableTarget.Process);
+                string root = Path.GetDirectoryName(Application.ExecutablePath);
+                cleanup = Task.Run(() => ReleasePackage.CleanPrevious(root, receipt));
+            }
             var trace = startInTray ? new LogonTrace() : null;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -96,6 +108,7 @@ internal static class Program
                 try
                 {
                     DnsNetworkSwitch.EndSession();
+                    if (cleanup != null) cleanup.Wait(2500);
                     if (PendingUpdate != null) ApplyUpdate(PendingUpdate);
                 }
                 catch (Exception error)

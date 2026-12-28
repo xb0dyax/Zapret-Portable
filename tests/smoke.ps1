@@ -1,4 +1,4 @@
-param([switch]$Benchmark,[switch]$SkipSockets,[switch]$ReleaseUi,[string]$FlowsealDirectory)
+param([switch]$Benchmark,[switch]$SkipSockets,[switch]$ReleaseUi,[string]$FlowsealDirectory,[switch]$UpdatePair)
 $ErrorActionPreference = 'Stop'
 $app = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path $PSScriptRoot ('offline-' + [Guid]::NewGuid().ToString('N'))
@@ -75,6 +75,10 @@ try {
                 }
             }
         } finally { $zip.Dispose() }
+    }
+    if ($UpdatePair) {
+        & (Join-Path $PSScriptRoot 'update-pair.ps1') -Stage $stage -Sources $source -FlowsealDirectory $FlowsealDirectory
+        return
     }
     & $compiler /nologo /define:SMOKE /target:exe /main:MainWindow /platform:x64 /codepage:65001 "/resource:$required,required-files.txt" "/out:$exe" /reference:System.IO.Compression.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.Linq.dll /reference:System.Web.Extensions.dll $source (Join-Path $PSScriptRoot 'Smoke.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Smoke build failed.' }

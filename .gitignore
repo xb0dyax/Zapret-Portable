@@ -1,5 +1,6 @@
 *.p8
 ZapretReleaseKeys/
+ZapretReleaseKeys-v2/
 *.p12
 *.kdbx
 *.secrets
