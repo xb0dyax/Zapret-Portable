@@ -1,0 +1,26 @@
+Zapret Portable — оболочка x_b0dya_x.
+
+Основа комплекта и адаптированные сценарии BAT
+Flowseal, zapret-discord-youtube 2.0.0
+https://github.com/Flowseal/zapret-discord-youtube/tree/2.0.0
+См. Flowseal-2.0.0.txt. Изменены запуск движка и передача параметров.
+Сценарии не вызывают служебную проверку обновлений оригинала при старте из оболочки.
+
+zapret2, bol-van
+https://github.com/bol-van/zapret2
+https://github.com/bol-van/zapret-win-bundle
+См. zapret2.txt.
+
+WinDivert (WinDivert.dll, WinDivert64.sys)
+https://github.com/basil00/WinDivert
+https://reqrypt.org/windivert-doc.html
+Используется вариант LGPLv3. Файлы поставляются без изменений.
+
+Cygwin (cygwin1.dll, версия файла 3.4.10)
+https://cygwin.com/licensing.html
+https://cygwin.com/git.html
+Библиотека предоставляется по LGPLv3 или более поздней версии.
+
+Тексты GNU LGPLv3 и GPLv3 прилагаются.
+Эта тестовая сборка не предназначена для публичного распространения.
+До публикации необходимо подтвердить версии и приложить соответствующие исходники библиотек.

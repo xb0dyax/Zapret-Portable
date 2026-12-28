@@ -1,0 +1,4 @@
+* text=auto
+*.png binary
+release-key.xml -text
+licenses/*.txt -text
