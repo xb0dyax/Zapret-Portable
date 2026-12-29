@@ -74,7 +74,7 @@ try {
     Edit-Fixture 'Assistant.cs' 'int selected = -1;' 'if (title.StartsWith("Обновить до ")) return answer; int selected = -1;'
     $original=[IO.File]::ReadAllText((Join-Path $Stage 'Session.cs'))
     $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    foreach ($v in '1.0.1','1.0.2') {
+    foreach ($v in '1.0.2','1.0.3') {
         [IO.File]::WriteAllText((Join-Path $Stage 'Session.cs'),($original -replace 'const string Version = "[0-9.]+";',('const string Version = "'+$v+'";')))
         $zip=Join-Path $Stage "Zapret-Portable-v$v.zip"
         $exe=Join-Path $base 'ZapretPortable.exe'
@@ -82,7 +82,7 @@ try {
         if ($LASTEXITCODE) {throw 'Compilation failed'}
         [IO.Compression.ZipFile]::CreateFromDirectory($base,$zip)
         & $sign -Archive $zip -KeyDirectory $keyDir
-        if ($v -eq '1.0.1') { [IO.Compression.ZipFile]::ExtractToDirectory($zip,$live) }
+        if ($v -eq '1.0.2') { [IO.Compression.ZipFile]::ExtractToDirectory($zip,$live) }
     }
     $preserve='FlowsealPortable\history-1.0.7\fixture.txt','FlowsealPortable\history-1.0.7\fixture.backup.txt','flowseal\lists\list-general-user.txt','flowseal\lists\list-exclude-user.txt'
     foreach($file in $preserve) {
@@ -98,10 +98,10 @@ try {
     if ($proc.ExitCode -ne 0) {throw "Old version error $($proc.ExitCode)"}
     for($i=0;$i -lt 200;$i++){
         $trace=[IO.File]::ReadAllText($log)
-        if ($trace -cmatch ' FAIL |1\.0\.2 window closed') {break}
+        if ($trace -cmatch ' FAIL |1\.0\.3 window closed') {break}
         Start-Sleep -Milliseconds 100
     }
-    if ($trace -cmatch ' FAIL ' -or $trace -notmatch '(?m)^(\d+) 1\.0\.2 window closed') {throw 'Relaunch failed'}
+    if ($trace -cmatch ' FAIL ' -or $trace -notmatch '(?m)^(\d+) 1\.0\.3 window closed') {throw 'Relaunch failed'}
     $nextId=[int]$Matches[1]
     if ($nextId -eq $proc.Id) {throw 'Expected a different process'}
     $child=Get-Process -Id $nextId -ErrorAction SilentlyContinue

@@ -13,7 +13,7 @@ using System.Text;
 
 internal static class ProductRelease
 {
-    internal const string Version = "1.0.2";
+    internal const string Version = "1.0.3";
     internal const string Title = "Zapret Portable — by x_b0dya_x";
 }
 

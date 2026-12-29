@@ -1,5 +1,6 @@
 using System;
 using System.Net;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -14,6 +15,71 @@ internal sealed partial class MainWindow
     private FlowButton sendFeedback;
     private Label feedbackResult;
     private bool feedbackBusy;
+    private CheckBox attachMetrics;
+    private FlowButton previewMetrics;
+    private Label feedbackCount;
+    private string attachment = "";
+    private PingDiagnostics.Summary feedbackPing;
+
+    private static string PublicAlt(string name)
+    {
+        if (name == "general.bat") return "Базовый";
+        if (name == null || !System.Text.RegularExpressions.Regex.IsMatch(name,
+            @"\Ageneral \((?:ALT(?:[2-9]|1[0-4])?|EXP|FAKE TLS AUTO(?: ALT[2-4]?)?|SIMPLE FAKE(?: ALT2?)?)\)\.bat\z"))
+            return "другой";
+        return Friendly(name);
+    }
+
+    // Only controlled labels and numeric values. Never include report text, paths or profile names.
+    private string FeedbackMetrics()
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        string mode = configuredSelection is NamedProfile ? "профиль" : ManualPreset != null ? "вручную" : "авто";
+        string current = run == null ? "остановлен" : activeChoice == null ? "запуск" :
+            PublicAlt(activeChoice.Base) + (activeChoice.Donor == null ? "" : " + " + PublicAlt(activeChoice.Donor));
+        string dns = CurrentDnsMode == null || changingDns ? "не подтверждён" : dnsOverride == null ? "системный" :
+            dnsOverride.Provider == "Cloudflare" ? "DoH Cloudflare" : dnsOverride.Provider == "Quad9" ? "DoH Quad9" :
+            dnsOverride.Provider == "Google Public DNS" ? "DoH Google" : "DoH";
+        lines.Add("ALT · " + current + " · " + mode + " / DNS · " + dns);
+        if (dnsBenchmark != null) lines.Add("Последнее сравнение DoH\n" + dnsBenchmark);
+        var main = readings.Where(r => (r.Probe.Check & Reachable.MainSites) != 0).ToArray();
+        if (main.Length == 0 || networkPending || selection != null || changingDns || checkedDnsMode == null ||
+            checkedDnsMode != CurrentDnsMode || stopping || switchingConfiguration)
+        {
+            lines.Add("Нет актуальных замеров. Выполните проверку сети.");
+            return string.Join("\n", lines);
+        }
+        var times = main.Where(r => r.Passed).SelectMany(r => r.Times).OrderBy(ms => ms).ToArray();
+        lines.Add("HTTPS · " + main.Count(r => r.Passed) + "/" + main.Length +
+            (times.Length == 0 ? "" : " · медиана " + (times[(times.Length-1)/2] + times[times.Length/2])/2 + " мс") +
+            " · ошибок DNS " + main.Count(r => r.Dns));
+        string[] labels = { "Discord", "YouTube", "Google", "Cloudflare" };
+        var groups = new[] { Reachable.DiscordSites, Reachable.YouTubeSites, Reachable.GoogleSites, Reachable.CloudflareSites };
+        lines.Add(string.Join(" · ", groups.Select((mask, i) => labels[i] + " " +
+            main.Count(r => r.Passed && (r.Probe.Check & mask) != 0) + "/" + main.Count(r => (r.Probe.Check & mask) != 0))));
+        string ping = feedbackPing == null ? null : feedbackPing.Describe();
+        if (ping != null) lines.Add(ping);
+        long value;
+        if (activeChoice != null && activeChoice.Donor == null && presetAudit != null &&
+            presetAudit.RankingPings.TryGetValue(activeChoice.Base, out value))
+        {
+            lines.Add("ICMP сайтов в последнем рейтинге · " + value + " мс");
+            string quality;
+            if (presetAudit.RankingQuality.TryGetValue(activeChoice.Base, out quality)) lines.Add(quality.Trim());
+        }
+        else if (ping == null) lines.Add("Пинг не измерен. Доступен после проверки сети.");
+        return string.Join("\n", lines);
+    }
+
+    private void RefreshFeedbackLimit()
+    {
+        int length = feedbackText.Text.Trim().Length + attachment.Length;
+        feedbackCount.Text = length + " / 2000";
+        sendFeedback.Enabled = !feedbackBusy && FeedbackUrl != null && length <= 2000 && feedbackText.Text.Trim().Length > 0;
+        if (feedbackBusy || FeedbackUrl == null) return;
+        feedbackResult.Text = length > 2000 ? "Сократите текст или отключите сводку." : "";
+        sendFeedback.Text = "Отправить";
+    }
 
 #if SMOKE
     private static Func<string, int> FeedbackPost;
@@ -51,7 +117,7 @@ internal sealed partial class MainWindow
 
     private TextBox FeedbackField(Control card, string name, int top, bool multiline)
     {
-        int height = multiline ? 178 : 48;
+        int height = multiline ? 126 : 48;
         var field = Put(card, new Sheet { Tag = "input" }, 24, top, 706, height);
         var input = Put(field, new TextBox {
             Multiline = multiline, AcceptsReturn = multiline, BorderStyle = BorderStyle.None,
@@ -85,28 +151,30 @@ internal sealed partial class MainWindow
             }, i == 0 ? "current" : "", icons[i], 11);
         }
         feedbackPrompt = Caption(card, hints[0], 22, 164, 575, 32, 11, "", true);
-        var counter = Caption(card, "0 / 2000", 610, 164, 120, 32);
-        counter.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+        feedbackCount = Caption(card, "0 / 2000", 610, 164, 120, 32);
+        feedbackCount.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
         feedbackText = FeedbackField(card, "Сообщение", 205, true);
-        Caption(card, "Почта или @имя в Telegram для ответа", 22, 402, 490, 30, 11, "", true);
-        var optional = Caption(card, "Необязательно", 535, 402, 195, 30);
+        Caption(card, "Почта или @имя в Telegram для ответа", 22, 340, 490, 30, 11, "", true);
+        var optional = Caption(card, "Необязательно", 535, 340, 195, 30);
         optional.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
-        feedbackContact = FeedbackField(card, "Контакт для ответа", 440, false);
-        Caption(card, "Через Cloudflare отправятся сообщение, тема, версия программы и указанный контакт. Журналы не прикладываются. Не указывайте пароли.", 22, 500, 708, 58, 10.5f);
+        feedbackContact = FeedbackField(card, "Контакт для ответа", 377, false);
+        attachMetrics = Put(card, new SettingToggle { Text = "Приложить сводку проверок и пинг", Font = Face(11, true) },
+            16, 435, 478, 48);
+        previewMetrics = ButtonAt(card, "Посмотреть сводку", 512, 439, 218, 40,
+            delegate { ShowText("Сводка для отправки", attachment.Trim()); }, "link");
+        previewMetrics.Enabled = false;
+        Caption(card, "Через Cloudflare отправятся тема, версия, текст и указанный контакт. Сводка добавится только с вашего согласия. В ней нет IP, путей и журналов.", 22, 489, 708, 70, 10.5f);
         var divider = Put(card, new Panel(), 24, 570, 706, 1);
         divider.Tag = "divider";
         feedbackResult = Caption(card, FeedbackUrl == null ? "В тестовой копии отправка пока недоступна." : "",
             22, 580, 485, 60, 10.5f);
         sendFeedback = ButtonAt(card, "Отправить", 514, 592, 216, 50, async delegate { await SendFeedbackAsync(); }, "send", null, 12);
         sendFeedback.Enabled = false;
-        feedbackText.TextChanged += delegate {
-            counter.Text = feedbackText.Text.Length + " / 2000";
-            sendFeedback.Enabled = !feedbackBusy && FeedbackUrl != null && feedbackText.Text.Trim().Length != 0;
-            if (!feedbackBusy && FeedbackUrl != null)
-            {
-                feedbackResult.Text = "";
-                sendFeedback.Text = "Отправить";
-            }
+        feedbackText.TextChanged += delegate { RefreshFeedbackLimit(); };
+        attachMetrics.CheckedChanged += delegate {
+            attachment = attachMetrics.Checked ? "\n\nСводка проверок\n" + FeedbackMetrics() : "";
+            previewMetrics.Enabled = attachMetrics.Checked && !feedbackBusy;
+            RefreshFeedbackLimit();
         };
     }
 
@@ -114,6 +182,7 @@ internal sealed partial class MainWindow
     {
         if (feedbackBusy || !sendFeedback.Enabled || FeedbackUrl == null) return;
         feedbackBusy = true;
+        attachMetrics.Enabled = previewMetrics.Enabled = false;
         foreach (var b in feedbackKinds) b.Enabled = false;
         sendFeedback.Enabled = feedbackText.Enabled = feedbackContact.Enabled = false;
         feedbackResult.Text = "";
@@ -121,13 +190,14 @@ internal sealed partial class MainWindow
         try
         {
             string json = new JavaScriptSerializer().Serialize(new {
-                kind = feedbackKind, text = feedbackText.Text.Trim(),
+                kind = feedbackKind, text = feedbackText.Text.Trim() + attachment,
                 contact = feedbackContact.Text.Trim(), version = ProductRelease.Version
             });
             int code = await Task.Run(() => FeedbackPost(json));
             if (IsDisposed) return;
             if (code == 200)
             {
+                attachMetrics.Checked = false;
                 feedbackText.Clear();
                 feedbackContact.Clear();
                 sendFeedback.Text = "Отправлено";
@@ -147,7 +217,9 @@ internal sealed partial class MainWindow
             {
                 foreach (var b in feedbackKinds) b.Enabled = true;
                 feedbackText.Enabled = feedbackContact.Enabled = true;
-                sendFeedback.Enabled = feedbackText.Text.Trim().Length != 0;
+                attachMetrics.Enabled = true;
+                previewMetrics.Enabled = attachMetrics.Checked;
+                sendFeedback.Enabled = feedbackText.Text.Trim().Length != 0 && feedbackText.Text.Trim().Length + attachment.Length <= 2000;
                 if (sendFeedback.Enabled) sendFeedback.Text = "Отправить";
             }
         }

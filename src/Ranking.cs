@@ -47,7 +47,7 @@ internal sealed class RankingRow
 
 internal sealed partial class MainWindow
 {
-    private Label rankingInfo, rankingEmpty;
+    private Label rankingInfo, rankingEmpty, rankingModeNote;
     private ListBox ranking;
     private FlowButton rankingRaw, rankingDetails;
     private readonly FlowButton[] filters = new FlowButton[RankingRow.Labels.Length];
@@ -61,13 +61,23 @@ internal sealed partial class MainWindow
         rankingInfo = Caption(top, "", 20, 10, 455, 62, 10, "", true);
         fullTestLink = ButtonAt(top, "", 478, 19, 255, 42, async delegate
         {
-            if (run != null && Ask("Найти лучший ALT",
-                "Во время полного теста связь может прерываться. При отмене вернём текущий ALT.",
+            bool compare = configuredSelection != presets.Items[0];
+            bool running = run != null;
+            if ((running || compare) && Ask(compare ? "Сравнить ALT" : "Найти лучший ALT",
+                compare ? "Связь может прерываться. Лучший ALT не применится. " +
+                    (running ? "После теста или отмены вернём текущий ALT." : "После теста программа останется остановленной.") :
+                "Включён автоподбор. После теста автоматически запустим лучший ALT. " +
+                "Связь может прерываться. При отмене вернём текущий ALT.",
                 "Начать полный тест", "Отмена") != 0) return;
+            if (running != (run != null) || !fullTestLink.Enabled) return;
             ShowPage(0);
+            var previousAudit = presetAudit;
             await ToggleRunAsync(true);
+            if (compare && !IsDisposed && !exitRequested && currentPage == 0 &&
+                presetAudit != null && presetAudit != previousAudit && presetAudit.RankingSaved &&
+                (running ? activeChoice != null : !driverCleanupNeeded)) ShowPage(2);
         }, "primary");
-        Caption(top, "Сначала сравниваем доступность сайтов, затем скорость ответа.", 20, 66, 711, 40);
+        rankingModeNote = Caption(top, "", 20, 66, 711, 40);
         for (int i = 0; i < filters.Length; i++)
         {
             int grade = i;
@@ -121,6 +131,7 @@ internal sealed partial class MainWindow
 
     private void PresentRanking(string content, Reachable games)
     {
+        rankingModeNote.Text = AutoPreset.RankingMode + "   ·   Подробности в строке ALT. Пинг сайтов не измеряет задержку голоса.";
         rankText = content;
         rankRows = RankingRow.Parse(content);
         string[] lines = content.Split('\n');
@@ -133,7 +144,7 @@ internal sealed partial class MainWindow
         if (content.Length == 0)
             rankingInfo.Text = "Для этой сети ещё нет полного теста\n" + gamesLabel;
         else
-            rankingInfo.Text = (content.Contains("Основные адреса:") ? lines[0] :
+            rankingInfo.Text = (content.Contains("Основные адреса:") ? (content.Contains(AutoPreset.RankingRule) ? lines[0] : "Старые критерии · повторите тест") :
                 "Рейтинг по старому списку адресов · повторите тест.") + "\n" + gamesLabel + "\n" + mode;
         rankingRaw.Enabled = content.Length != 0;
         FilterRanking(0);
@@ -158,7 +169,7 @@ internal sealed partial class MainWindow
         ranking.EndUpdate();
         ranking.Visible = rankingDetails.Enabled = ranking.Items.Count != 0;
         rankingEmpty.Visible = ranking.Items.Count == 0;
-        rankingEmpty.Text = rankText.Length == 0 ? "Выберите автоподбор и нажмите «Найти лучший ALT».\nВо время проверки связь может прерываться." :
+        rankingEmpty.Text = rankText.Length == 0 ? "Запустите полный тест кнопкой вверху.\nВо время проверки связь может прерываться." :
             "Сохранён отчёт предыдущей версии. Нажмите «Весь отчёт», чтобы прочитать его в исходном виде.";
     }
 

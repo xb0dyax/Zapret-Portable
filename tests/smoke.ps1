@@ -12,7 +12,7 @@ try {
         $text = $text.Replace('ContextMenuStrip = trayMenu, Visible = true','ContextMenuStrip = trayMenu, Visible = false')
         if ($name -eq 'Program') {
             $text = $text.Replace('Task.Delay(attempt == 0 ? 650 : 1500, token)', 'Task.Delay(45, token)')
-            $text = $text -replace 'bool history = false\)\s*\{', 'bool history = false) { if (title == "Резерв") { BackupNotice = content; return; }'
+            $text = $text -replace 'bool history = false\)\s*\{', 'bool history = false) { if (title == "Сравнение DoH") return; if (title == "Резерв") { BackupNotice = content; return; }'
             if (!$text.Contains('BackupNotice = content')) { throw 'Backup notice substitution failed.' }
         }
         if ($name -eq 'Assistant') {
@@ -29,12 +29,14 @@ try {
         }
         if ($name -eq 'LocalDoh') {
             $text = $text.Replace('IPAddress.Loopback, 53);','IPAddress.Loopback, 0);').Replace('udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, 53));','udp.Client.Bind(TestEndpoint);')
-            $text = $text -replace '(?s)private byte\[\] Exchange.*?private static int QuestionEnd', 'internal IPEndPoint TestEndpoint { get { return (IPEndPoint)tcp.LocalEndpoint; } } private byte[] Exchange(byte[] q) { var a = q.Concat(new byte[]{192,12,0,1,0,1,0,0,0,60,0,4,1,2,3,4}).ToArray(); a[2]=129; a[3]=128; a[7]=1; return a; } private static int QuestionEnd'
+            $text = $text -replace '(?s)private byte\[\] Exchange.*?private static int QuestionEnd', 'internal IPEndPoint TestEndpoint { get { return (IPEndPoint)tcp.LocalEndpoint; } } private byte[] Exchange(byte[] q) { return Exchange(q, provider, 0, CancellationToken.None); } private static byte[] Exchange(byte[] q, RobloxDnsAlternative.Resolver p, int timeout, CancellationToken token) { var a = q.Concat(new byte[]{192,12,0,1,0,1,0,0,0,60,0,4,1,2,3,4}).ToArray(); a[2]=129; a[3]=128; a[7]=1; return a; } private static int QuestionEnd'
             if ($text.Contains('WebRequest.Create') -or $text.Contains('Loopback, 53') -or !$text.Contains('Bind(TestEndpoint)')) { throw 'Offline relay substitution failed.' }
         }
         if ($name -eq 'PingDiagnostics') {
-            $text = $text -replace '(?s)internal static async Task<long\?> ServicePingAsync.*?internal static async Task<string> InspectAsync', 'internal static Task<long?> ServicePingAsync(CancellationToken token) { return Task.FromResult<long?>(EngineRun.Current == "general.bat" ? 45 : 28); } internal static async Task<string> InspectAsync'
-            if (!$text.Contains('Task.FromResult<long?>')) { throw 'Offline ping substitution failed.' }
+            $text = $text -replace '(?s)private static async Task<Sample> ServiceAsync.*?internal sealed class Summary', 'private static Task<Sample> ServiceAsync(string host, CancellationToken token) { long ms = EngineRun.Current == "general.bat" ? 45 : 28; return Task.FromResult(new Sample(4, new[]{ms,ms,ms,ms})); } internal sealed class Summary'
+            $text = $text.Substring(0,$text.IndexOf('internal static async Task<string> InspectAsync')) +
+                'internal static Task<string> InspectAsync(CancellationToken token, Summary summary) { summary.Add(new long[]{11,12,13}); return Task.FromResult("mock"); } }'
+            if (!$text.Contains('class Summary') -or $text.Contains('new Ping(') -or $text.Contains('NetworkInterface.GetAll')) { throw 'Offline ping substitution failed.' }
         }
         if ($name -eq 'AutoPreset') {
             $text = $text -replace '(?s)internal static string NetworkKey\(\).*?private static string\[\] ReadHistory', 'internal static string TestNetwork = "offline"; internal static string NetworkKey() { return TestNetwork; } private static string[] ReadHistory'

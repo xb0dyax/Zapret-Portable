@@ -276,6 +276,13 @@ internal sealed class ProbeResult
 internal sealed class NetworkReport
 {
     internal long? ServicePing;
+    internal PingDiagnostics.Sample DiscordPing, YouTubePing, DohTime;
+    internal string Quality()
+    {
+        return (DiscordPing == null ? "" : "Discord (сайт) · " + DiscordPing.Describe() + "\n") +
+            (YouTubePing == null ? "" : "YouTube (миниатюры) · " + YouTubePing.Describe() + "\n") +
+            (DohTime == null ? "" : "DoH · " + DohTime.Describe() + "\n");
+    }
     internal bool ComparePing;
     internal long MedianHttps(Reachable expected)
     {

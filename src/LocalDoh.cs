@@ -35,18 +35,51 @@ internal sealed class LocalDoh : IDisposable
         catch { Dispose(); throw; }
     }
 
+    internal static PingDiagnostics.Sample Benchmark(RobloxDnsAlternative.Resolver resolver, int count, CancellationToken token)
+    {
+        string[] names = { "discord.com", "i.ytimg.com", "example.com" };
+        var times = new System.Collections.Generic.List<long>();
+        int sent = 0;
+        for (int i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var q = RobloxDnsAlternative.Question(names[i % names.Length]);
+            sent++;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var response = Exchange(q, resolver, 1500, token);
+                if (RobloxDnsAlternative.ReadAnswer(q, response).Address != null)
+                    times.Add(timer.ElapsedMilliseconds);
+            }
+            catch (WebException e) { if (e.Response != null) e.Response.Close(); }
+            catch (IOException) { }
+            catch (System.Security.Authentication.AuthenticationException) { }
+            token.ThrowIfCancellationRequested();
+            if (sent == 2 && times.Count == 0) break;
+        }
+        return new PingDiagnostics.Sample(sent, times);
+    }
+
     private byte[] Exchange(byte[] query)
+    {
+        return Exchange(query, provider, 4000, CancellationToken.None);
+    }
+
+    private static byte[] Exchange(byte[] query, RobloxDnsAlternative.Resolver provider, int timeout, CancellationToken token)
     {
         var request = (HttpWebRequest)WebRequest.Create("https://" + provider.Address + "/dns-query");
         request.Host = provider.Host;
         request.Proxy = null;
         request.AllowAutoRedirect = false;
         request.Method = "POST";
-        request.Timeout = request.ReadWriteTimeout = 4000;
+        request.Timeout = request.ReadWriteTimeout = timeout;
         request.Accept = request.ContentType = "application/dns-message";
         request.ContentLength = query.Length;
         request.ServicePoint.Expect100Continue = false;
         request.ServicePoint.ConnectionLimit = 24;
+        using (token.Register(request.Abort))
+        {
         using (var stream = request.GetRequestStream()) stream.Write(query, 0, query.Length);
         using (var response = (HttpWebResponse)request.GetResponse())
         using (var data = new MemoryStream())
@@ -63,6 +96,7 @@ internal sealed class LocalDoh : IDisposable
                 data.Write(buffer, 0, n);
             }
             return data.ToArray();
+        }
         }
     }
 

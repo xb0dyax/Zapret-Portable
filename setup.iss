@@ -201,6 +201,7 @@ begin
   RemoveKnown(Data, 'theme.txt');
   RemoveKnown(Data, 'games.txt');
   RemoveKnown(Data, 'confirm-exit.txt');
+  RemoveKnown(Data, 'ranking-mode.txt');
   RemoveKnown(Data, 'auto-alt.txt');
   RemoveKnown(Data, 'auto-doh.txt');
   RemoveKnown(Data, 'events.txt');

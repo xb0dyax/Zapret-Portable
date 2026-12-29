@@ -1,12 +1,12 @@
-Zapret Portable 1.0.2 для Windows x64
+Zapret Portable 1.0.3 для Windows x64
 
 Автор оболочки — x_b0dya_x. Условия MIT для оболочки см. в Zapret-Portable.txt.
 Лицензии остальных компонентов действуют отдельно. Тексты и уведомления
 правообладателей приведены ниже и в соседних файлах.
 
 Исходники библиотек Cygwin и WinDivert, рецепт сборки и описание изменения
-DLL — отдельный файл Library-Sources-v1.0.2.zip в том же выпуске.
-https://github.com/xb0dyax/Zapret-Portable/releases/tag/v1.0.2
+DLL — отдельный файл Library-Sources-v1.0.3.zip в том же выпуске.
+https://github.com/xb0dyax/Zapret-Portable/releases/tag/v1.0.3
 Для запуска приложения скачивать этот файл не нужно.
 
 Основа комплекта и адаптированные сценарии BAT

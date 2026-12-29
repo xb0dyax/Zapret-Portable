@@ -538,6 +538,7 @@ internal sealed partial class MainWindow : Form
         if (exitRequested || IsDisposed || (!waitingForLogon && run == null && dnsOverride == null && selection == null))
             return;
         resumed |= wake;
+        if (presetAudit != null) presetAudit.RankingPings.Clear();
         networkPending = true;
         networkDelay.Stop();
         networkDelay.Start();
@@ -864,6 +865,7 @@ internal sealed partial class MainWindow : Form
         Reachable probeGames = NetworkDiagnostics.IncludeProtectedGames(games, required);
         var named = next as NamedProfile;
         bool automatic = next == presets.Items[0];
+        bool rankOnly = full && configuredSelection != presets.Items[0];
         bool searching = repair != null || (automatic && restore == null && !onlyGamesChanged);
         if (searching && !CanSearchPresets()) return;
 
@@ -921,7 +923,7 @@ internal sealed partial class MainWindow : Form
                     else if (automatic)
                         result = await AutoPreset.PickAsync(directory, presetNames, games, false, progress,
                             engineStarting, cancellation.Token, required, required == Reachable.None ? null : remember,
-                            presetAudit, full: full, step: ShowStep,
+                            presetAudit, full: full, step: ShowStep, rankOnly: rankOnly,
                             offerDns: (report, network) => OfferDnsAsync(report, probeGames, network, cancellation.Token),
                             resetMeasured: () =>
                             {
@@ -948,7 +950,12 @@ internal sealed partial class MainWindow : Form
                         StartMonitoring(result, games);
                         return;
                     }
-                    if (result != null && result.Diagnostic != null && result.PausedForNetwork)
+                    if (rankOnly)
+                    {
+                        measuredCandidate = null;
+                        reason = "Сравнение завершено. Выбор не изменён.";
+                    }
+                    else if (result != null && result.Diagnostic != null && result.PausedForNetwork)
                     {
                         networkPause = true;
                         reason = result.Diagnostic.Summary;
@@ -1029,7 +1036,10 @@ internal sealed partial class MainWindow : Form
                         "Не подтверждено · " + string.Join(", ", missing) + ".";
                     checkDetails = "Возвращён пресет · " + previousChoice.DisplayName + "\n" + outcome + "\n\n" +
                         comparison + "\n\nПовторная проверка\n" + checkDetails;
-                    SetStatus("Вернули прежние настройки", launchFailure ?? ((possibleConflict ? "Возможный конфликт. " : "") +
+                    if (rankOnly && launchFailure == null)
+                        SetStatus("Вернули " + Friendly(previousChoice.Base), reason + (missing.Length == 0 ? "" : " Есть ошибки проверок."),
+                            missing.Length == 0 ? Muted : theme.Warning);
+                    else SetStatus("Вернули прежние настройки", launchFailure ?? ((possibleConflict ? "Возможный конфликт. " : "") +
                         outcome), launchFailure == null && confirmed && missing.Length == 0 ? theme.Good : theme.Warning);
                     if (launchFailure != null) presetAudit.Complete("Вернули прежние настройки. " + launchFailure);
                 }
@@ -1191,6 +1201,8 @@ internal sealed partial class MainWindow : Form
 
     private void ShowEndpointResults(Reachable games, Reachable checks, NetworkReport report = null)
     {
+        if (checkedDnsMode != null && checkedDnsMode != CurrentDnsMode && presetAudit != null)
+            presetAudit.RankingPings.Clear();
         checkedDnsMode = CurrentDnsMode;
         measuredAt = DateTime.Now;
         PaintResults(games, false, report != null ? report.Stable : checks, report);
@@ -1622,7 +1634,8 @@ internal sealed partial class MainWindow : Form
                 Task<NetworkReport> https = reuse ? Task.FromResult(baseline.Report) :
                     NetworkDiagnostics.InspectAsync(games, enableDns || quick ? 2 : 3, cancellation.Token,
                         includeDiagnosticSites: !enableDns && !quick && backgroundReason == null);
-                Task<string> icmp = quick || enableDns ? Task.FromResult<string>(null) : PingDiagnostics.InspectAsync(cancellation.Token);
+                var pingSummary = new PingDiagnostics.Summary();
+                Task<string> icmp = quick || enableDns ? Task.FromResult<string>(null) : PingDiagnostics.InspectAsync(cancellation.Token, pingSummary);
                 NetworkReport report = await https;
                 cancellation.Token.ThrowIfCancellationRequested();
                 Func<RobloxDnsAlternative.Resolver, Task<DnsVerification>> activate = enableDns
@@ -1661,6 +1674,7 @@ internal sealed partial class MainWindow : Form
                         ShowEndpointResults(games, report.Stable, report);
                         ShowCheckDetails(null, games, report.Stable, report);
                     }
+                    if (!enableDns && !quick) feedbackPing = pingSummary;
                     if (quick)
                     {
                         checkedNetwork = measuredNetwork;
@@ -1800,7 +1814,7 @@ internal sealed partial class MainWindow : Form
     {
         if (stopping || changingDns || switchingService || restoringConfiguration || (switchingConfiguration && selection == null))
             return;
-        if (full && (selection != null || (driverCleanupNeeded && run == null) || configuredSelection != presets.Items[0]))
+        if (full && (selection != null || (driverCleanupNeeded && run == null) || configuredSelection == null || missingManual || diagnosing != null))
             return;
         waitingForLogon = false;
         if (diagnosing != null)
@@ -1829,7 +1843,7 @@ internal sealed partial class MainWindow : Form
             }
             else
             {
-                object selected = configuredSelection;
+                object selected = full ? presets.Items[0] : configuredSelection;
                 if (selected == null)
                     return;
                 var named = selected as NamedProfile;
@@ -1942,6 +1956,7 @@ internal sealed partial class MainWindow : Form
     private async Task SelectPresetAsync(Reachable games, bool logon = false, NamedProfile named = null,
         bool full = false, PresetChoice backup = null)
     {
+        bool rankOnly = full && configuredSelection != presets.Items[0];
         presetAudit = new PresetAudit(games, logon ? "Вход в Windows" : full ? "Полный тест ALT" :
             named != null ? "Запуск профиля" : backup != null ? "Возврат резерва" : "Автоподбор");
         using (var cancellation = new CancellationTokenSource())
@@ -1962,7 +1977,7 @@ internal sealed partial class MainWindow : Form
                         false, engineStarting, cancellation.Token, presetAudit)
                     : named == null
                     ? await AutoPreset.PickAsync(directory, presetNames, games, logon, progress, engineStarting,
-                        cancellation.Token, audit: presetAudit, full: full, step: ShowStep,
+                        cancellation.Token, audit: presetAudit, full: full, step: ShowStep, rankOnly: rankOnly,
                         offerDns: (report, network) => OfferDnsAsync(report, games, network, cancellation.Token))
                     : await AutoPreset.StartNamedAsync(directory, named, progress, engineStarting,
                         cancellation.Token, presetAudit);
@@ -1972,7 +1987,12 @@ internal sealed partial class MainWindow : Form
                         result.Run.Dispose();
                     cancellation.Token.ThrowIfCancellationRequested();
                 }
-                if (result == null)
+                if (rankOnly)
+                {
+                    ResetGameResults();
+                    SetStatus("Остановлен", "Сравнение завершено. Выбор не изменён.", Muted);
+                }
+                else if (result == null)
                 {
                     ResetGameResults();
                     SetStatus(logon ? "Автозапуск пропущен" : backup != null ? "Резерв не применён" : "Нужен выбор ALT",
@@ -2007,7 +2027,7 @@ internal sealed partial class MainWindow : Form
             catch (OperationCanceledException)
             {
                 ResetGameResults();
-                SetStatus("Остановлен", named == null ? "Автоподбор отменён." : "Запуск профиля отменён.", Muted);
+                SetStatus("Остановлен", rankOnly ? "Сравнение отменено." : named == null ? "Автоподбор отменён." : "Запуск профиля отменён.", Muted);
             }
             catch (Exception error)
             {

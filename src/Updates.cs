@@ -203,6 +203,43 @@ internal sealed partial class MainWindow
         }
     }
 
+    private Panel updateScreen;
+    private Label updateStage, updateHeading;
+    private void ShowUpdateStage(string version, string message)
+    {
+        if (updateScreen == null)
+        {
+            updateScreen = new Panel { Dock = DockStyle.Fill, Tag = "canvas" };
+            var box = new Sheet { Size = new System.Drawing.Size(560, 204) };
+            updateScreen.Controls.Add(box);
+            Caption(box, "ZAPRET PORTABLE", 30, 20, 500, 30, 11, "accent", true);
+            updateHeading = Caption(box, "", 30, 54, 500, 46, 19, "", true);
+            updateStage = Caption(box, "", 30, 106, 500, 38, 12);
+            Caption(box, "После перезапуска нажмите «Старт».", 30, 150, 500, 30);
+            if (scale != 1f) box.Scale(new System.Drawing.SizeF(scale, scale));
+            updateScreen.Resize += delegate {
+                box.Left = Math.Max(0, (updateScreen.ClientSize.Width - box.Width) / 2);
+                box.Top = Math.Max(0, (updateScreen.ClientSize.Height - box.Height) / 2);
+            };
+            Controls.Add(updateScreen);
+        }
+        updateHeading.Text = "Обновление до " + version;
+        updateStage.Text = updateStatus.Text = message;
+        theme.Apply(updateScreen);
+        updateScreen.BringToFront();
+        updateScreen.Show();
+        frame.Visible = false;
+        frame.Enabled = trayMenu.Enabled = false;
+        updateScreen.Update();
+    }
+
+    private void EndUpdateStage()
+    {
+        frame.Enabled = trayMenu.Enabled = true;
+        frame.Visible = true;
+        if (updateScreen != null) updateScreen.Hide();
+    }
+
     private async Task InstallUpdateAsync()
     {
         if (availableVersion == null || checkingUpdates || updating || exitRequested) return;
@@ -217,17 +254,16 @@ internal sealed partial class MainWindow
         if (Ask("Обновить до " + confirmedVersion + "?", "Программа скачает обновление с GitHub, проверит подпись и перезапустится. Подключение прервётся. После перезапуска нажмите «Старт».",
             "Обновить", "Позже") != 0) return;
         updating = true;
-        frame.Enabled = trayMenu.Enabled = false;
         try
         {
-            updateStatus.Text = "Проверяем, доступен ли выпуск…";
+            ShowUpdateStage(confirmedVersion, "Проверяем, доступен ли выпуск…");
             if (!await RefreshReleaseAsync(false) || availableVersion != confirmedVersion) return;
-            updateStatus.Text = "Скачиваем и проверяем обновление…";
+            ShowUpdateStage(confirmedVersion, "Скачиваем и проверяем обновление…");
             var package = await Task.Run(() => Releases.Fetch(confirmedVersion));
             if (exitRequested || IsDisposed) return;
             if (dnsReadError || dnsMismatch || networkPending || diagnosing != null || stopping)
                 throw new InvalidOperationException();
-            updateStatus.Text = "Готовим перезапуск…";
+            ShowUpdateStage(confirmedVersion, "Готовим перезапуск…");
             if (run != null) await FinishRunAsync("Остановлен", "Подготовка обновления.", false);
             if (exitRequested || IsDisposed) return;
             if (driverCleanupNeeded || run != null) throw new InvalidOperationException();
@@ -256,7 +292,7 @@ internal sealed partial class MainWindow
         finally
         {
             updating = false;
-            if (!IsDisposed) frame.Enabled = trayMenu.Enabled = true;
+            if (!IsDisposed) EndUpdateStage();
         }
     }
 }

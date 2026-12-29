@@ -12,17 +12,44 @@ internal static class PingDiagnostics
     private const int Attempts = 4;
     private const int Timeout = 900;
 
-    // Only during full selection, after HTTPS succeeded on both services.
-    internal static async Task<long?> ServicePingAsync(CancellationToken token)
+    internal sealed class Sample
     {
-        var hosts = NetworkDiagnostics.SelectedProbes(Reachable.None)
-            .Where(p => (p.Check & Reachable.Services) != 0).Select(p => new Uri(p.Url).Host);
-        var samples = await Task.WhenAll(hosts.Select(host => ServiceAsync(host, token)));
-        if (samples.Length != 2 || samples.Any(s => !s.HasValue)) return null;
-        return (samples[0].Value + samples[1].Value) / 2;
+        internal readonly int Sent, Received;
+        internal readonly long? Median, Jitter;
+        internal Sample(int sent, IEnumerable<long> replies)
+        {
+            var times = replies.ToArray();
+            Sent = sent;
+            Received = times.Length;
+            if (Received < 2) return;
+            Jitter = (long)Math.Round(times.Skip(1).Select((v,i) => Math.Abs(v-times[i])).Average());
+            Array.Sort(times);
+            Median = (times[(Received-1)/2] + times[Received/2])/2;
+        }
+        internal string Describe()
+        {
+            return "ответов " + Received + "/" + Sent + (Sent == 0 ? "" : " · без ответа " +
+                (100 * (Sent-Received)/Sent) + "%") + (Median.HasValue ? " · медиана " + Median +
+                " мс · джиттер " + Jitter + " мс" : " · мало данных");
+        }
     }
 
-    private static async Task<long?> ServiceAsync(string host, CancellationToken token)
+    // Only during full selection, after HTTPS succeeded on both services.
+    internal static async Task<long?> ServicePingAsync(CancellationToken token, NetworkReport report)
+    {
+        var hosts = NetworkDiagnostics.SelectedProbes(Reachable.None)
+            .Where(p => (p.Check & Reachable.Services) != 0).ToArray();
+        var samples = await Task.WhenAll(hosts.Select(host => ServiceAsync(new Uri(host.Url).Host, token)));
+        for (int i = 0; i < samples.Length; i++)
+        {
+            if (hosts[i].Check == Reachable.Discord) report.DiscordPing = samples[i];
+            if (hosts[i].Check == Reachable.YouTube) report.YouTubePing = samples[i];
+        }
+        if (samples.Length != 2 || samples.Any(s => s == null || !s.Median.HasValue)) return null;
+        return (samples[0].Median.Value + samples[1].Median.Value) / 2;
+    }
+
+    private static async Task<Sample> ServiceAsync(string host, CancellationToken token)
     {
         try
         {
@@ -30,23 +57,53 @@ internal static class PingDiagnostics
                 ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip));
             if (address == null) return null;
             var samples = new List<long>();
+            int sent = 0;
             using (var ping = new Ping())
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < Attempts; i++)
                 {
                     token.ThrowIfCancellationRequested();
+                    sent++;
                     var reply = await ping.SendPingAsync(address, 650);
                     if (reply.Status == IPStatus.Success) samples.Add(reply.RoundtripTime);
                     if (i == 1 && samples.Count == 0) break;
                 }
-            samples.Sort();
-            return samples.Count < 2 ? (long?)null : (samples[1] + samples[(samples.Count-1)/2]) / 2;
+            return new Sample(sent, samples);
         }
         catch (PingException) { return null; }
         catch (SocketException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
 
-    internal static async Task<string> InspectAsync(CancellationToken token)
+    // Only numeric samples from external addresses. Never include a gateway or a host name.
+    internal sealed class Summary
+    {
+        private readonly List<long> samples = new List<long>();
+        private int attempts;
+        private readonly List<long> jitter = new List<long>();
+
+        internal void Add(IEnumerable<long> delays)
+        {
+            lock (samples)
+            {
+                attempts += Attempts;
+                var sample = new Sample(Attempts, delays);
+                if (sample.Jitter.HasValue) jitter.Add(sample.Jitter.Value);
+                samples.AddRange(delays);
+            }
+        }
+
+        internal string Describe()
+        {
+            if (attempts == 0) return null;
+            return "ICMP внешних узлов · ответов " + samples.Count + "/" + attempts +
+                " · без ответа " + (100*(attempts-samples.Count)/attempts) + "%" +
+                (jitter.Count == 0 ? "" : " · джиттер " + Math.Round(jitter.Average()) + " мс") +
+                (samples.Count == 0 ? "" : " · мин/сред/макс " + samples.Min() + "/" +
+                    (long)Math.Round(samples.Average()) + "/" + samples.Max() + " мс");
+        }
+    }
+
+    internal static async Task<string> InspectAsync(CancellationToken token, Summary summary)
     {
         IPAddress[] gateways;
         try
@@ -68,7 +125,7 @@ internal static class PingDiagnostics
             new[] { "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4" }.Select(IPAddress.Parse))
             .Distinct().ToArray();
         string[] results = await Task.WhenAll(addresses.Select(address => MeasureAsync(address,
-            gateways.Contains(address) ? "Шлюз" : "Внешний адрес", token)));
+            gateways.Contains(address) ? "Шлюз" : "Внешний адрес", token, gateways.Contains(address) ? null : summary)));
         return "ICMP · 4 запроса на адрес\n" +
             (gateways.Length == 0 ? "Не удалось определить IPv4-шлюз.\n" : "") +
             string.Join("\n", results) +
@@ -76,7 +133,7 @@ internal static class PingDiagnostics
             "Эти замеры не показывают задержку или потери в матче.";
     }
 
-    private static async Task<string> MeasureAsync(IPAddress address, string name, CancellationToken token)
+    private static async Task<string> MeasureAsync(IPAddress address, string name, CancellationToken token, Summary summary)
     {
         var delays = new List<long>();
         var attempts = new List<string>();
@@ -106,8 +163,8 @@ internal static class PingDiagnostics
         }
 
         token.ThrowIfCancellationRequested();
-        return name + " " + address + " · ответов " + delays.Count + "/" + Attempts +
-            " · без ответа " + (100 * (Attempts - delays.Count) / Attempts) + "% ICMP" +
+        if (summary != null) summary.Add(delays);
+        return name + " " + address + " · " + new Sample(Attempts, delays).Describe() +
             (delays.Count == 0 ? "" : " · мин./сред./макс. " + delays.Min() + "/" +
                 delays.Average().ToString("0.#") + "/" + delays.Max() + " мс") +
             "\n  " + string.Join(" / ", attempts);

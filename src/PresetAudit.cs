@@ -12,6 +12,9 @@ internal sealed class PresetAudit
     private int launches;
     private string outcome;
     internal string DnsEvent;
+    internal bool RankingSaved;
+    internal readonly Dictionary<string, string> RankingQuality = new Dictionary<string, string>();
+    internal readonly Dictionary<string, long> RankingPings = new Dictionary<string, long>();
 
     internal PresetAudit(Reachable games, string mode = "Автоподбор")
     {

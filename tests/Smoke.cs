@@ -153,7 +153,7 @@ internal sealed partial class MainWindow
         File.WriteAllText(launcher, "old");
         File.WriteAllText(data, "prefs");
         string inventory = ReleasePackage.Launcher + "\nflowseal/bin/fixture.txt";
-        const string version = "1.0.2";
+        const string version = "1.0.3";
         byte[] zip;
         using (var buffer = new MemoryStream())
         {
@@ -170,7 +170,7 @@ internal sealed partial class MainWindow
             byte[] signature = key.SignData(ReleasePackage.SignedMessage(version, zip), "SHA256");
             var package = new ReleasePackage(version, zip, signature, pub, inventory);
             bool failed = false;
-            try { new ReleasePackage("1.0.3", zip, signature, pub, inventory); }
+            try { new ReleasePackage("1.0.4", zip, signature, pub, inventory); }
             catch (System.Security.Cryptography.CryptographicException) { failed = true; }
             Verify(failed, "signature binds release version");
             failed = false;
@@ -204,8 +204,8 @@ internal sealed partial class MainWindow
         Program.ConfigureInstallation("--remove-startup");
         Verify(!LogonStartup.Enabled && Preferences.Read("startup") == "1", "uninstall keeps preferences");
         Program.ConfigureInstallation("--setup-startup-on");
-        Verify(Text == ProductRelease.Title && navigation.Count == 6 && tabs.Values.All(t => !t.Visible),
-            "release title and six sections");
+        Verify(Text == ProductRelease.Title && navigation.Count == 7 && tabs.Values.All(t => !t.Visible),
+            "release title and seven sections");
         Verify(SelectedGames() == Reachable.None && configuredSelection == presets.Items[0] &&
             profiles.Count == 1 && !CanUseProfile(profiles[0]) && !fix.Visible && !repeat.Visible,
             "legacy game selection and game profile inactive");
@@ -216,7 +216,7 @@ internal sealed partial class MainWindow
         ExternalFlowseal.TestState.ActiveServices = new string[0];
         RefreshExternal();
         SetStatus("Остановлен", InitialStatus(), Muted);
-        foreach (int id in new[] { 0, 8, 2, 1, 7, 3, 6, 4, 5, 9 })
+        foreach (int id in new[] { 0, 8, 2, 1, 7, 3, 6, 4, 5, 9, 10, 11, 12, 13 })
         {
             if (navigation.ContainsKey(id)) navigation[id].PerformClick();
             else tabs[id].PerformClick();
@@ -227,6 +227,7 @@ internal sealed partial class MainWindow
             ToggleTheme();
         }
         Verify(gameSearch == null && block.Items.Count == 2 && !useProfile.Enabled, "games disabled throughout release UI");
+        ShowPage(9);
         Verify(!sendFeedback.Enabled, "empty feedback blocked");
         feedbackKinds[1].PerformClick();
         Verify(feedbackKind == 1 && feedbackPrompt.Text.Contains("улучшить"), "feedback category");
@@ -244,6 +245,17 @@ internal sealed partial class MainWindow
         FeedbackPost = json => 200;
         await SendFeedbackAsync();
         Verify(feedbackText.Text == "" && !sendFeedback.Enabled && sendFeedback.Text == "Отправлено", "confirmed feedback clears draft");
+        ShowPage(4);
+        Verify(rankingMode.SelectedIndex == 0 && !AutoPreset.PrioritizePing, "balanced ranking by default");
+        Verify(!rankingMode.Parent.Controls.OfType<Label>().Any(label => label.Bounds.IntersectsWith(rankingMode.Bounds)),
+            "ranking selector clear of captions");
+        rankingMode.SelectedIndex = 1;
+        AutoPreset.LoadRankingPreference();
+        Verify(AutoPreset.PrioritizePing && Preferences.Read("ranking-mode") == "ping" &&
+            rankingHint.Text.Contains("1 мс"), "ping ranking saved and reloaded");
+        Snapshot(folder, "ranking-settings");
+        rankingMode.SelectedIndex = 0;
+        Verify(!AutoPreset.PrioritizePing && Preferences.Read("ranking-mode") == "balanced", "balanced ranking restored");
         ShowPage(8);
         DnsNetworkSwitch.CanSetDns = false;
         autoDoh.Checked = true;
@@ -261,6 +273,10 @@ internal sealed partial class MainWindow
         dnsPicker.SelectedIndex = 3;
         Verify(ChosenProvider.Name == "Quad9" && Preferences.Read("dns-choice") == "Quad9" &&
             DnsNetworkSwitch.Applied == 0, "picker saves provider without changing DNS");
+        await CompareDnsAsync();
+        Verify(dnsBenchmark != null && dnsBenchmark.Contains("6/6") && dnsBenchmark.Contains("Quad9") &&
+            dnsBenchmark.Contains("Cloudflare") && dnsBenchmark.Contains("Google") && diagnosing == null &&
+            ChosenProvider.Name == "Quad9" && DnsNetworkSwitch.Applied == 0, "compare DoH preserves manual choice and adapter");
         await ToggleDnsAsync();
         Verify(dnsOverride != null && dnsOverride.Provider == "Quad9" && !dnsPicker.Enabled, "explicit DoH selection");
         await ToggleDnsAsync();
@@ -270,6 +286,40 @@ internal sealed partial class MainWindow
         Verify(activeChoice != null && modeSummary.Text.Contains(Friendly(activeChoice.Base)) &&
             activeGames == Reachable.None && readings.Count(r => r.Probe.IsPrimary) == 7 && !fix.Visible,
             "working ALT is visible with 7 main checks");
+        ShowPage(9);
+        Verify(!attachMetrics.Checked && attachment == "" && !previewMetrics.Enabled, "feedback metrics default off");
+        feedbackPing = new PingDiagnostics.Summary();
+        feedbackPing.Add(new long[]{11,12,13});
+        dnsBenchmark = "Cloudflare · " + new PingDiagnostics.Sample(6, new long[]{12,15,12,15,12,15}).Describe();
+        presetAudit.RankingPings[activeChoice.Base] = 45;
+        var originalDetail = readings[0].Detail;
+        readings[0].Detail = @"PRIVATE C:\\Users\\Test 192.0.2.1";
+        feedbackText.Text = "Проверка";
+        attachMetrics.Checked = true;
+        var frozen = attachment;
+        Verify(frozen.Contains("джиттер 3 мс") && frozen.Contains("без ответа 25%") && frozen.Contains("11/12/13") && frozen.Contains("45 мс") && frozen.Contains("7/7") &&
+            !frozen.Contains("PRIVATE") && !frozen.Contains("192.0.2.1") && PublicAlt("general (PRIVATE).bat") == "другой",
+            "feedback uses numeric pings and fixed fields only");
+        readings[0].Detail = originalDetail;
+        Snapshot(folder, "feedback-opt-in");
+        feedbackText.Text = new string('x', 2000);
+        Verify(!sendFeedback.Enabled && feedbackText.Text.Length == 2000, "combined limit protects draft");
+        attachMetrics.Checked = false;
+        Verify(sendFeedback.Enabled && attachment == "", "opt out removes summary");
+        feedbackText.Text = "Проверка";
+        attachMetrics.Checked = true;
+        feedbackPing = null;
+        FeedbackPost = json => { submitted = json; return 502; };
+        await SendFeedbackAsync();
+        var decoded = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(submitted);
+        Verify((string)decoded["text"] == feedbackText.Text + frozen && decoded.Count == 4 &&
+            previewMetrics.Enabled && attachment == frozen, "preview matches mock delivery and survives retry");
+        FeedbackPost = json => 200;
+        await SendFeedbackAsync();
+        Verify(!attachMetrics.Checked && attachment == "" && !previewMetrics.Enabled, "consent resets after success");
+        attachMetrics.Checked = true;
+        ShowPage(0);
+        Verify(!attachMetrics.Checked, "consent resets on leaving feedback");
         Snapshot(folder, "release-on");
         ToggleTheme();
         Snapshot(folder, "release-on");
@@ -281,7 +331,7 @@ internal sealed partial class MainWindow
         Close();
         Verify(!Visible && !exitRequested && run != null, "window close keeps tray session");
         int requests = 0;
-        Preferences.Save("available-version", "1.0.3");
+        Preferences.Save("available-version", "1.0.4");
         Preferences.Save("update-day", "2000-01-01");
         StartUpdateCheck();
         Verify(availableVersion == null && !trayUpdate.Available, "yesterday's offer hidden before refresh");
@@ -294,18 +344,28 @@ internal sealed partial class MainWindow
         await CheckUpdatesAsync(false);
         Verify(requests == 1 && !prematureMarker && retryOnConnection && Preferences.Read("available-version") == "" &&
             Preferences.Read("update-day") == Today && !trayUpdate.Available, "offline clears old offer, allows retry");
-        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.3\"}"); };
+        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.4\"}"); };
         await CheckUpdatesAsync(false);
         await CheckUpdatesAsync(false);
         Verify(!Visible && requests == 2 && !retryOnConnection && trayUpdate.Available && Preferences.Read("notice-day") == Today,
             "one daily update check and one retry with tray action, no window");
         ShowAvailable(null);
         StartUpdateCheck();
-        Verify(availableVersion == "1.0.3" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
-        Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.1\"}", "1.0.2") == null, "ignore older version");
+        Verify(availableVersion == "1.0.4" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
+        Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.2\"}", "1.0.3") == null, "ignore older version");
         OpenWindow();
-        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.3"), "update in opened window");
+        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.4"), "update in opened window");
         Snapshot(folder, "release-update");
+        for (int i = 0; i < 2; ++i)
+        {
+            ShowUpdateStage(availableVersion, "Готовим перезапуск…");
+            Verify(updateScreen.Visible && Controls.GetChildIndex(updateScreen) == 0 && updateStage.Enabled && !frame.Enabled && !trayMenu.Enabled &&
+                updateStage.ForeColor == theme.Muted, "readable update in both themes");
+            Snapshot(folder, "update-progress");
+            EndUpdateStage();
+            ToggleTheme();
+        }
+        Verify(frame.Enabled && trayMenu.Enabled && !updateScreen.Visible, "update controls restored");
         FormClosing += delegate(object sender, FormClosingEventArgs e) { e.Cancel = true; };
         var keyMessage = Message.Create(exitButton.Handle, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
         Verify(exitButton.PreProcessMessage(ref keyMessage) && !exitRequested, "ignore Enter");
@@ -431,10 +491,11 @@ internal sealed partial class MainWindow
 
     private void Snapshot(string folder, string name)
     {
-        frame.Refresh();
-        using (var image = new Bitmap(frame.Width, frame.Height))
+        var surface = updateScreen != null && updateScreen.Visible ? updateScreen : frame;
+        surface.Refresh();
+        using (var image = new Bitmap(surface.Width, surface.Height))
         {
-            frame.DrawToBitmap(image, frame.ClientRectangle);
+            surface.DrawToBitmap(image, surface.ClientRectangle);
             image.Save(Path.Combine(folder, name + (theme.Dark ? "-dark" : "-light") + ".png"), ImageFormat.Png);
         }
     }
@@ -595,12 +656,23 @@ internal sealed partial class MainWindow
     {
         string path = Path.Combine(folder, "scope.v4.ranking.txt");
         string[] report = { "general (ALT2).bat", "", "Полный тест", AutoPreset.DnsLabel(),
-            "Игры: Нет", "Основные адреса:", "[OK] Прошёл · 1. general (ALT2).bat" };
+            "Игры: Нет", AutoPreset.RankingRule, "Основные адреса:", "[OK] Прошёл · 1. general (ALT2).bat" };
         File.WriteAllLines(Path.Combine(folder, "old-sites.v3.ranking.txt"), report);
         File.WriteAllText(Path.Combine(folder, "old-sites.v3.stats-DNS-Windows.txt"),
             "general (ALT2).bat\t10\t10\t" + DateTime.UtcNow.Ticks);
         await CheckRankingOrder(folder, "old-sites", Reachable.None, false);
+        File.WriteAllLines(Path.Combine(folder, "old-score.v4.ranking.txt"), report.Where(s => s != AutoPreset.RankingRule));
+        await CheckRankingOrder(folder, "old-score", Reachable.None, false);
+        LoadRanking();
+        Verify(rankingInfo.Text.Contains("Старые критерии"), "old score remains readable but cannot pick a winner");
         File.WriteAllLines(path, report);
+        File.WriteAllLines(Path.Combine(folder, "mode-mismatch.v4.ranking.txt"), report);
+        rankingMode.SelectedIndex = 1;
+        await CheckRankingOrder(folder, "mode-mismatch", Reachable.None, false);
+        LoadRanking();
+        Verify(rankingInfo.Text.Contains("Старые критерии") && rankingModeNote.Text.Contains("Приоритет пинга"),
+            "other mode ranking visible but excluded");
+        rankingMode.SelectedIndex = 0;
         await CheckRankingOrder(folder, "scope", Reachable.None, true);
         await CheckRankingOrder(folder, "scope-other", Reachable.None, false);
         LoadRanking();
@@ -881,7 +953,8 @@ internal sealed partial class MainWindow
         Verify(!createStrategy.Enabled, "Roblox requires selection");
         navigation[8].PerformClick();
         presets.SelectedIndex = 2;
-        Verify(presets.SelectedIndex == 2 && applyMode.Enabled, "select ALT");
+        Verify(presets.SelectedIndex == 2 && applyMode.Enabled && settingsNote.Text.Contains("ещё не применён") &&
+            settingsNote.Text.Contains(applyMode.Text), "select ALT warns before applying");
         presets.SelectedIndex = 0;
         ShowPage(0);
         ToggleTheme();
@@ -992,6 +1065,9 @@ internal sealed partial class MainWindow
         string selected;
         Verify(presets.SelectedItem == profile && NamedProfiles.Load(presetNames, out selected).Length == 2 &&
             selected == profile.Name, "profile persisted and visible in picker");
+        await ToggleRunAsync(true);
+        Verify(configuredSelection == profile && activeChoice != null && activeChoice.Base == profile.Choice.Base &&
+            activeGames == profile.Games && presetAudit.RankingSaved, "comparison restores the active profile");
         gameBoxes[1].Checked = false;
         int switchingStarts = EngineRun.Starts;
         await SwitchConfigurationAsync(presets.Items[0], SelectedGames(), true);
@@ -1077,14 +1153,71 @@ internal sealed partial class MainWindow
         FilterChecks(3);
         Verify(checkRows.Items.Count == 3, "three DNS problems");
         Snapshot(folder, "checks");
-        var baseline = await NetworkDiagnostics.InspectAsync(activeGames, 2, CancellationToken.None);
-        var other = await NetworkDiagnostics.InspectAsync(activeGames, 2, CancellationToken.None);
+        var endpoints = NetworkDiagnostics.SelectedProbes(Reachable.None);
+        var fast = endpoints.Select(p => new ProbeReading(true, 20, 200)).ToArray();
+        var slow = endpoints.Select(p => new ProbeReading(true, 300, 200)).ToArray();
+        var baseline = new NetworkReport(endpoints, new[] { fast, fast });
+        var other = new NetworkReport(endpoints, new[] { slow, slow });
         baseline.ServicePing = 90;
         other.ServicePing = 25;
         var tie = new[] {baseline, other}.Select(t => new PresetResult(null, null, t.Stable, report:t)).ToArray();
-        Verify(AutoPreset.Rank(tie, Reachable.Services)[0].Report == other, "ping breaks HTTPS tie");
+        Verify(AutoPreset.Rank(tie, Reachable.Services)[0].Report == other, "lower ping wins despite slower HTTPS");
+        var partial = new PresetResult(null, null, Reachable.Discord, report:other);
+        Verify(AutoPreset.Rank(new[] {partial, tie[0]}, Reachable.Services)[0] == tie[0], "availability before ping");
+        other.ServicePing = baseline.ServicePing;
+        Verify(AutoPreset.Rank(tie.Reverse(), Reachable.Services)[0].Report == baseline, "HTTPS breaks ping tie");
+        var steady = new PingDiagnostics.Sample(4, new long[] {90,90,90,90});
+        var varying = new PingDiagnostics.Sample(4, new long[] {80,100,80,100});
+        Verify(varying.Median == 90 && varying.Jitter == 20 && new PingDiagnostics.Sample(2, new long[]{9}).Median == null, "jitter in arrival order, insufficient data");
+        baseline.DiscordPing = new PingDiagnostics.Sample(4, new long[]{90,90,90});
+        baseline.YouTubePing = baseline.DiscordPing;
+        other.YouTubePing = steady;
+        other.DiscordPing = varying;
+        Verify(AutoPreset.Rank(tie, Reachable.Services)[0].Report == other && tie[1].Reason.Contains("пропусков"), "25 percent missing replies outweigh faster HTTPS");
+        baseline.YouTubePing = steady;
+        baseline.DiscordPing = varying;
+        other.DiscordPing = steady;
+        Verify(AutoPreset.Rank(tie, Reachable.Services)[0].Report == other && tie[1].Reason.Contains("джиттер"), "jitter before HTTPS");
+        var same = new NetworkReport(endpoints, new[] { fast, fast });
+        same.ServicePing = baseline.ServicePing;
+        var equal = new PresetResult(null, null, same.Stable, report:same);
+        var pair = new[] {tie[0], equal};
+        same.DiscordPing = same.YouTubePing = steady;
+        baseline.ServicePing = 85;
+        Verify(AutoPreset.Rank(pair, Reachable.Services)[0] == equal && equal.Reason.Contains("джиттер"), "stable ALT beats 5 ms lead");
+        baseline.DiscordPing = steady;
+        foreach (int gap in new[] { 0, 1, 3, 4, 5 })
+        {
+            baseline.ServicePing = 90 - gap;
+            Verify(AutoPreset.Rank(pair.Reverse(), Reachable.Services)[0] == equal &&
+                equal.QualityScore == tie[0].QualityScore, "ping tolerance " + gap);
+        }
+        baseline.ServicePing = 84;
+        Verify(AutoPreset.Rank(pair.Reverse(), Reachable.Services)[0] == tie[0], "6 ms beyond tolerance");
+        baseline.ServicePing = 90;
+        baseline.DohTime = steady;
+        same.DohTime = new PingDiagnostics.Sample(4, new long[]{30,30,30,30});
+        Verify(AutoPreset.Rank(pair, Reachable.Services)[0] == equal && equal.Reason.Contains("DoH"), "DoH timing after HTTPS");
+        same.DohTime = null;
+        equal.HistoryAttempts = tie[0].HistoryAttempts = 4;
+        equal.HistorySuccesses = 3;
+        Verify(AutoPreset.Rank(pair, Reachable.Services)[0] == equal && equal.Reason.Contains("доля"), "history breaks remaining tie");
+        Verify(LocalDoh.Benchmark(RobloxDnsAlternative.Resolvers[0], 6, CancellationToken.None).Received == 6, "offline DoH benchmark");
+        var weak = new NetworkReport(endpoints, new[] { slow, slow });
+        weak.ServicePing = 29;
+        weak.DiscordPing = weak.YouTubePing = new PingDiagnostics.Sample(4, new long[] {20,38,20});
+        var unstable = new PresetResult(null, null, weak.Stable, report:weak);
+        same.ServicePing = 34;
+        same.DiscordPing = same.YouTubePing = new PingDiagnostics.Sample(4, new long[] {33,35,33,35});
+        Verify(AutoPreset.Rank(new[] {unstable, equal}, Reachable.Services)[0] == equal &&
+            equal.QualityScore > unstable.QualityScore && equal.QualityScore <= 100, "stable 34 ms beats lossy 29 ms");
+        rankingMode.SelectedIndex = 1;
+        Verify(AutoPreset.Rank(new[] { equal, unstable }, Reachable.Services)[0] == unstable &&
+            !unstable.QualityScore.HasValue, "ping mode selects 29 over 34 without weighted score");
+        Verify(AutoPreset.Rank(new[] {partial, tie[0]}, Reachable.Services)[0] == tie[0], "ping mode availability first");
+        rankingMode.SelectedIndex = 0;
         other.ServicePing = null;
-        Verify(AutoPreset.Rank(tie, Reachable.Services)[0].Report == baseline, "missing ICMP neutral");
+        Verify(AutoPreset.Rank(tie.Reverse(), Reachable.Services)[0].Report == baseline && !baseline.ComparePing, "missing ICMP falls back to HTTPS");
         var resolver = RobloxDnsAlternative.Resolvers[0];
         DnsNetworkSwitch.LegacyWindows = true;
         imagesOnly = true;
@@ -1346,7 +1479,7 @@ internal sealed partial class MainWindow
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".txt"),
                 "general.bat\t0\treuse-v2");
             string previousRanking = Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".v4.ranking.txt");
-            File.WriteAllLines(previousRanking, new[] { "general (ALT2).bat", "general (ALT4).bat", "", "Полный тест", AutoPreset.DnsLabel() });
+            File.WriteAllLines(previousRanking, new[] { "general (ALT2).bat", "general (ALT4).bat", "", "Полный тест", AutoPreset.DnsLabel(), AutoPreset.RankingRule });
             var attempts = new System.Collections.Generic.List<string>();
             EngineRun.OnStart = attempts.Add;
             consentStarts = EngineRun.Starts;
@@ -1549,6 +1682,10 @@ internal sealed partial class MainWindow
         Verify(configuredSelection == presets.Items[0] && applyMode.Enabled, "manual selection is a draft");
         applyMode.PerformClick();
         Verify(configuredSelection == presets.Items[2] && run == null, "manual selection for start");
+        int stoppedStarts = EngineRun.Starts;
+        await ToggleRunAsync(true);
+        Verify(run == null && !driverCleanupNeeded && ManualPreset == presetNames[1] &&
+            EngineRun.Starts == stoppedStarts + presetNames.Length, "ranking while stopped keeps manual selection and stays stopped");
         await ToggleRunAsync();
         Poll();
         Verify(manualProbe != null, "manual checks pending");
@@ -1569,6 +1706,20 @@ internal sealed partial class MainWindow
         Verify(run != null && activeChoice.Base == presetNames[3] && EngineRun.Starts == manualStarts + 2 &&
             activeChecks == Reachable.None && status.Text.Contains("Проверки не прошли") && detail.Text.Contains("Попробуйте другой ALT"),
             "manual ALT stays running even when all HTTPS checks fail");
+        Verify(fullTestLink.Enabled && fullTestLink.Text == "Сравнить ALT", "manual ranking available");
+        int beforeCompare = EngineRun.Starts;
+        await ToggleRunAsync(true);
+        Verify(EngineRun.Starts == beforeCompare + presetNames.Length + 1 &&
+            activeChoice != null && activeChoice.Base == presetNames[3] && ManualPreset == presetNames[3] &&
+            activeChecks == Reachable.None && AutoPreset.DescribeRanking(Reachable.None).Contains("Полный тест"),
+            "manual ranking restores even a 0/7 ALT without starting the winner");
+        var savedRanking = AutoPreset.DescribeRanking(Reachable.None);
+        var compareTask = ToggleRunAsync(true);
+        for (int i = 0; i < 80 && selection == null; i++) await Task.Delay(10);
+        await ToggleRunAsync();
+        await compareTask;
+        Verify(activeChoice != null && activeChoice.Base == presetNames[3] && ManualPreset == presetNames[3] &&
+            savedRanking == AutoPreset.DescribeRanking(Reachable.None), "cancel restores manual ALT and preserves report");
         EngineRun.OnStart = preset => { if (preset == presetNames[0]) throw new IOException("test"); };
         try { await ChangePresetAsync(presetNames[0]); }
         finally { EngineRun.OnStart = null; }

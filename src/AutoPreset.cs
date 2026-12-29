@@ -54,6 +54,9 @@ internal enum Reachable
 internal sealed class PresetResult
 {
     internal readonly EngineRun Run;
+    internal int HistoryAttempts, HistorySuccesses;
+    internal string Reason;
+    internal decimal? QualityScore;
     internal readonly PresetChoice Choice;
     internal readonly Reachable Checks;
     internal readonly NetworkReport Diagnostic;
@@ -93,12 +96,19 @@ internal static class AutoPreset
         bool logon, Action<string, string> progress, Action engineStarting, CancellationToken token,
         Reachable protectedChecks = Reachable.None, Action<PresetResult> measured = null, PresetAudit audit = null,
         bool full = false, Action<int, int> step = null,
-        Func<NetworkReport, string, Task<DnsVerification>> offerDns = null, Action resetMeasured = null)
+        Func<NetworkReport, string, Task<DnsVerification>> offerDns = null, Action resetMeasured = null, bool rankOnly = false)
     {
+        if (rankOnly)
+        {
+            if (!full || logon) throw new ArgumentException("Для рейтинга нужен полный тест.");
+            offerDns = null;
+        }
         Reachable probeGames = NetworkDiagnostics.IncludeProtectedGames(games, protectedChecks);
         Reachable expected = NetworkDiagnostics.Expected(games);
         string network = NetworkKey();
         string history = HistoryPath(network, games);
+        string statsMode = null;
+        var past = full ? ReadStats(ReadHistory(StatsPath(history, out statsMode)), presets) : null;
         bool hasRoblox = (games & Reachable.Roblox) != 0;
         PresetChoice previous = full ? null : FindPreviousWinner(network, games, presets);
         if (logon && previous == null) return null;
@@ -127,6 +137,7 @@ internal static class AutoPreset
                 if (ask == null) return report;
                 var outcome = await ask(report, network);
                 if (outcome == null || !outcome.Accepted) return report;
+                if (full) past = ReadStats(ReadHistory(StatsPath(history, out statsMode)), presets);
                 dnsChanged = true;
                 return outcome.Report;
             };
@@ -167,14 +178,38 @@ internal static class AutoPreset
             }
         }
 
+        if (full && statsMode != null)
+            foreach (var item in observed)
+            {
+                var stats = past.FirstOrDefault(s => s.Name == item.Choice.Base);
+                if (stats == null || item.Choice.Donor != null) continue;
+                item.HistoryAttempts = stats.Attempts;
+                item.HistorySuccesses = stats.Successes;
+            }
         PresetResult[] orderedResults = Rank(observed, expected);
         // A cancelled recheck of the winner must also leave the previous ranking intact.
         Action publishRanking = delegate
         {
-            if (full && !token.IsCancellationRequested && !SaveRanking(history, games, ordered, orderedResults))
-                if (audit != null) audit.SaveFailed("рейтинг");
+            if (!full || token.IsCancellationRequested) return;
+            bool saved = SaveRanking(history, games, ordered, orderedResults);
+            if (audit == null) return;
+            audit.RankingSaved = saved;
+            foreach (var item in orderedResults)
+                if (item.Report.ServicePing.HasValue)
+                {
+                    audit.RankingPings[item.Choice.Base] = item.Report.ServicePing.Value;
+                    audit.RankingQuality[item.Choice.Base] = item.Report.Quality();
+                }
+            if (!saved) audit.SaveFailed("рейтинг");
         };
         token.ThrowIfCancellationRequested();
+        // A comparison must not start or remember the winner.
+        if (rankOnly)
+        {
+            CheckNetwork(network);
+            publishRanking();
+            return null;
+        }
         PresetResult[] ranked = orderedResults.Where(result => useful(result.Checks)).ToArray();
         if (ranked.Length == 0)
         {
@@ -379,17 +414,142 @@ internal static class AutoPreset
         return null;
     }
 
+    // Group adjacent readings before sorting. A pairwise tolerance comparator
+    // would be non-transitive and could make the winner depend on input order.
+    private static Dictionary<long, long> PingBands(IEnumerable<long> readings)
+    {
+        var bands = new Dictionary<long, long>();
+        long first = 0, previous = 0;
+        foreach (long ms in readings.Distinct().OrderBy(v => v))
+        {
+            if (bands.Count == 0 || ms - previous > 5) first = ms;
+            bands[ms] = first;
+            previous = ms;
+        }
+        return bands;
+    }
+
+    private static decimal Speed(decimal milliseconds, decimal halfPointsAt)
+    {
+        return halfPointsAt / (halfPointsAt + milliseconds);
+    }
+
+    private static IEnumerable<PresetResult> RankByPing(PresetResult[] group, Reachable expected)
+    {
+        bool comparePing = group.All(item => item.Report.ServicePing.HasValue);
+        foreach (var item in group) { item.Report.ComparePing = comparePing; item.QualityScore = null; }
+        bool samples = comparePing && group.All(x => x.Report.DiscordPing != null && x.Report.YouTubePing != null);
+        bool doh = group.All(x => x.Report.DohTime != null && x.Report.DohTime.Median.HasValue);
+        bool history = group.All(x => x.HistoryAttempts >= 3);
+        Func<PresetResult, decimal[]> keys = x => new decimal[] {
+            comparePing ? x.Report.ServicePing.Value : 0,
+            samples ? -(x.Report.DiscordPing.Received + x.Report.YouTubePing.Received) : 0,
+            samples ? (x.Report.DiscordPing.Jitter.Value + x.Report.YouTubePing.Jitter.Value) : 0,
+            x.Report.MedianHttps(expected),
+            doh ? -x.Report.DohTime.Received : 0,
+            doh ? x.Report.DohTime.Median.Value : 0,
+            history ? -(decimal)x.HistorySuccesses / x.HistoryAttempts : 0
+        };
+        var entries = group.Select(x => new { Item = x, Values = keys(x) }).ToArray();
+        var sorted = entries.OrderBy(x => x.Values, Comparer<decimal[]>.Create((a,b) => {
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return a[i].CompareTo(b[i]);
+            return 0;
+        })).ToArray();
+        string[] reasons = { "ниже пинг сайтов", "меньше пропусков ICMP", "меньше джиттер",
+            "быстрее HTTPS", "больше ответов DoH", "быстрее DoH", "выше доля успешных запусков" };
+        for (int i = 0; i < sorted.Length; i++)
+        {
+            var current = sorted[i];
+            current.Item.Reason = "Других ALT с такой доступностью нет.";
+            if (sorted.Length == 1) continue;
+            var other = sorted[i == 0 ? 1 : 0];
+            int key = -1;
+            for (int j = 0; j < reasons.Length; j++)
+                if (current.Values[j] != other.Values[j]) { key = j; break; }
+            current.Item.Reason = key < 0 ? "Равные показатели. Сохранён порядок проверки." :
+                (i == 0 ? "Преимущество перед следующим ALT — " : "У лидера группы ") + reasons[key] + ".";
+        }
+        return sorted.Select(x => x.Item);
+    }
+
+    private static IEnumerable<PresetResult> RankQuality(PresetResult[] group, Reachable expected)
+    {
+        bool ping = group.All(x => x.Report.ServicePing.HasValue);
+        bool samples = ping && group.All(x => x.Report.DiscordPing != null && x.Report.YouTubePing != null &&
+            x.Report.DiscordPing.Jitter.HasValue && x.Report.YouTubePing.Jitter.HasValue);
+        bool https = group.All(x => x.Report.MedianHttps(expected) != long.MaxValue);
+        bool doh = group.All(x => x.Report.DohTime != null && x.Report.DohTime.Median.HasValue);
+        bool history = group.All(x => x.HistoryAttempts >= 3);
+        var bands = PingBands(group.Where(x => x.Report.ServicePing.HasValue).Select(x => x.Report.ServicePing.Value));
+        int[] weights = { ping ? 35 : 0, samples ? 25 : 0, samples ? 15 : 0,
+            https ? 15 : 0, history ? 5 : 0, doh ? 5 : 0 };
+        string[] labels = { "Пинг", "Ответы ICMP", "Джиттер", "HTTPS", "История", "DoH" };
+        int max = weights.Sum();
+        var entries = group.Select(x =>
+        {
+            var r = x.Report;
+            r.ComparePing = ping;
+            var a = r.DiscordPing;
+            var b = r.YouTubePing;
+            // Each service needs at least two of four replies for a usable median.
+            decimal replies = samples ? (decimal)(a.Received + b.Received) / (a.Sent + b.Sent) : 0;
+            decimal[] points = {
+                ping ? weights[0] * Speed(bands[r.ServicePing.Value], 100) : 0,
+                weights[1] * Math.Max(0m, 2 * replies - 1),
+                samples ? weights[2] * Speed((a.Jitter.Value + b.Jitter.Value) / 2m, 15) : 0,
+                https ? weights[3] * Speed(r.MedianHttps(expected), 500) : 0,
+                history ? weights[4] * (decimal)x.HistorySuccesses / x.HistoryAttempts : 0,
+                doh ? weights[5] * Speed(r.DohTime.Median.Value, 150) * r.DohTime.Received / r.DohTime.Sent : 0
+            };
+            x.QualityScore = max == 0 ? (decimal?)null : Math.Round(100m * points.Sum() / max, 2);
+            return new { Item = x, Points = points };
+        }).OrderByDescending(x => x.Item.QualityScore)
+          .ThenByDescending(x => x.Points[1]).ThenByDescending(x => x.Points[2]).ToArray();
+
+        string[] advantages = { "ниже пинг сайтов", "меньше пропусков ICMP", "меньше джиттер",
+            "быстрее HTTPS", "выше доля успешных проверок", "лучше результат DoH" };
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var current = entries[i];
+            var item = current.Item;
+            item.Reason = "Других ALT с такой доступностью нет.";
+            if (entries.Length > 1)
+            {
+                var other = entries[i == 0 ? 1 : 0];
+                var leader = i == 0 ? current : other;
+                var second = i == 0 ? other : current;
+                int key = Enumerable.Range(0, weights.Length)
+                    .OrderByDescending(k => leader.Points[k] - second.Points[k]).First();
+                if (leader.Item.QualityScore == second.Item.QualityScore)
+                    key = leader.Points[1] != second.Points[1] ? 1 : leader.Points[2] != second.Points[2] ? 2 : -1;
+                item.Reason = key < 0 ? "Равные баллы и стабильность. Сохранён порядок проверки." :
+                    (i == 0 ? "Главное преимущество перед следующим ALT — " : "У лидера группы ") + advantages[key] + ".";
+            }
+            if (max == 0) { item.Reason += " Нет общих замеров."; continue; }
+            item.Reason += "\nКачество " + item.QualityScore.Value.ToString("0.00") + "/100. Баллы до пересчёта из " + max + " в 100.\n" +
+                string.Join(" · ", Enumerable.Range(0, weights.Length).Where(k => weights[k] > 0)
+                    .Select(k => labels[k] + " " + current.Points[k].ToString("0.##") + "/" + weights[k])) +
+                (ping ? "\nСоседние замеры пинга с разницей до 5 мс получают одинаковые баллы." : "");
+        }
+        return entries.Select(x => x.Item);
+    }
+
     internal static PresetResult[] Rank(IEnumerable<PresetResult> candidates, Reachable expected)
     {
-        return candidates.GroupBy(item => Score(item.Checks & expected))
+        var ranked = candidates.GroupBy(item => Score(item.Checks & expected))
             .OrderByDescending(group => group.Key)
             .SelectMany(group =>
             {
-                bool comparePing = group.All(item => item.Report.ServicePing.HasValue);
-                foreach (var item in group) item.Report.ComparePing = comparePing;
-                return group.OrderBy(item => item.Report.MedianHttps(expected) +
-                    (comparePing ? item.Report.ServicePing.Value : 0L));
+                return PrioritizePing ? RankByPing(group.ToArray(), expected) : RankQuality(group.ToArray(), expected);
             }).ToArray();
+        if (ranked.Length > 0)
+            foreach (var item in ranked)
+            {
+                int count = Score(item.Checks & expected);
+                item.Reason = "Доступно адресов " + count + " из " + Score(expected) + ". " +
+                    (count < Score(ranked[0].Checks & expected) ? "У лидера больше доступных адресов. " : "") + item.Reason;
+            }
+        return ranked;
     }
 
     private static int Score(Reachable checks)
@@ -433,7 +593,9 @@ internal static class AutoPreset
             }
             if (measurePing && report != null && (report.Stable & Reachable.Services) == Reachable.Services)
             {
-                report.ServicePing = await PingDiagnostics.ServicePingAsync(token);
+                var ping = PingDiagnostics.ServicePingAsync(token, report);
+                report.DohTime = await MeasureActiveDohAsync(token);
+                report.ServicePing = await ping;
                 token.ThrowIfCancellationRequested();
             }
             Reachable checks = report == null ? Reachable.None : report.Stable;
@@ -559,6 +721,21 @@ internal static class AutoPreset
         internal string Name;
         internal int Attempts, Successes;
         internal DateTime LastSuccess;
+    }
+
+    private static async Task<PingDiagnostics.Sample> MeasureActiveDohAsync(CancellationToken token)
+    {
+        try
+        {
+            var dns = DnsNetworkSwitch.Load();
+            if (dns == null || DnsMode(dns) == null) return null;
+            var provider = RobloxDnsAlternative.Resolvers.FirstOrDefault(r => r.Name == dns.Provider);
+            if (provider != null)
+                return await Task.Run(() => LocalDoh.Benchmark(provider, 3, token), token);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { /* Optional timing must not interrupt ALT recovery. */ }
+        return null;
     }
 
     internal static string DnsMode(DnsNetworkSwitch dns)
@@ -712,6 +889,24 @@ internal static class AutoPreset
         return history == null ? null : Path.ChangeExtension(history, RankingSuffix);
     }
 
+    internal static bool PrioritizePing { get; private set; }
+    internal static void LoadRankingPreference()
+    {
+        PrioritizePing = Preferences.Read("ranking-mode") == "ping";
+    }
+    internal static bool SaveRankingPreference(bool ping)
+    {
+        if (!Preferences.Save("ranking-mode", ping ? "ping" : "balanced")) return false;
+        PrioritizePing = ping;
+        return true;
+    }
+    internal static string RankingMode { get { return PrioritizePing ? "Приоритет пинга" : "Баланс качества"; } }
+    internal static string RankingRule
+    {
+        get { return PrioritizePing ? "Далее по порядку — пинг, пропуски ICMP, джиттер, HTTPS, DoH и история." :
+            "Качество ALT · допуск 5 мс · веса 35/25/15/15/5/5."; }
+    }
+
     private static string[] RankingOrder(string history)
     {
         var lines = ReadHistory(RankingPath(history));
@@ -720,7 +915,7 @@ internal static class AutoPreset
 
         bool confirmed;
         string dns = DnsLabel(out confirmed);
-        if (!confirmed || !lines.Skip(separator + 1).Contains(dns)) return new string[0];
+        if (!confirmed || !lines.Skip(separator + 1).Contains(dns) || !lines.Any(line => line.Contains(RankingRule))) return new string[0];
         return lines.Take(separator).ToArray();
     }
 
@@ -856,7 +1051,7 @@ internal static class AutoPreset
             "Полный тест · " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") + " · " + presets.Length + " ALT",
             DnsLabel(),
             "Игры: " + GameProfiles.Names(games),
-            "Сначала сравниваем число доступных основных и игровых адресов. При равенстве сравниваем медиану HTTPS успешных адресов плюс пинг. Пинг — среднее медиан ICMP i.ytimg.com и discord.com. Если у кого-то в группе нет замера, для всей группы используем только HTTPS. Это не пинг матча.",
+            "Режим · " + RankingMode + "\nСначала сравниваем число доступных основных и игровых адресов. " + RankingRule + " Пинг — среднее медиан ICMP i.ytimg.com и discord.com. Если у кого-то в группе нет замера, пропускаем соответствующую метрику для группы. Эта оценка не измеряет задержку голосового канала Discord или матча.",
             ""
         };
         Reachable expected = NetworkDiagnostics.Expected(games);
@@ -875,10 +1070,11 @@ internal static class AutoPreset
                 (result.Checks & expected) != 0 ? "[PARTIAL] Частично" : "[FAIL] Не прошёл";
             if (dnsCount > 0) gameSummary += " · DNS: " + dnsCount;
             long latency = result.Report.MedianHttps(expected);
-            string speed = latency == long.MaxValue ? "" : "HTTPS " + latency + " мс · ";
+            string speed = result.QualityScore.HasValue ? result.QualityScore.Value.ToString("0.00") + "/100 · " : "";
             if (result.Report.ServicePing.HasValue)
                 speed += "ICMP " + result.Report.ServicePing.Value + " мс" + (result.Report.ComparePing ? "" : " (вне зачёта)") + " · ";
             else if ((result.Checks & Reachable.Services) == Reachable.Services) speed += "ICMP — · ";
+            if (latency != long.MaxValue) speed += "HTTPS " + latency + " мс · ";
             report.Add(string.Format("{0} · {1}. {2}\n    " + speed + "{3}{4}",
                 label, ++place, result.Preset, PresetResult.Describe(result.Checks), gameSummary));
         }
@@ -886,7 +1082,9 @@ internal static class AutoPreset
             report.Add("[FAIL] Не прошёл · " + preset + " · запуск движка не подтвердился.");
         report.Add("\nПодробности по адресам");
         foreach (PresetResult result in results)
-            report.Add(result.Preset + "\n" + result.Report.DescribeReadings(true) + "\n");
+            report.Add(result.Preset + "\n" + result.Reason + "\n" + result.Report.Quality() +
+                (result.HistoryAttempts == 0 ? "" : "История до теста · успехов " + result.HistorySuccesses + "/" + result.HistoryAttempts + "\n") +
+                result.Report.DescribeReadings(true) + "\n");
         string path = RankingPath(history);
         if (WriteReport(path, names.Concat(new[] { "" }).Concat(report)))
         {

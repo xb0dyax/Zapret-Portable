@@ -7,8 +7,8 @@ using System.Windows.Forms;
 internal sealed partial class MainWindow
 {
     // Existing page IDs are also used by repair, ranking and profile actions.
-    private readonly string[] titles = { "Обзор", "Профили", "Рейтинг ALT", "Диагностика", "Настройки", "Игры", "Проверки", "Конструктор", "Расширенные", "Обратная связь" };
-    private readonly Panel[] pages = new Panel[10];
+    private readonly string[] titles = { "Обзор", "Профили", "Рейтинг ALT", "Диагностика", "Настройки", "Игры", "Проверки", "Конструктор", "Расширенные", "Обратная связь", "Руководство", "Выбор ALT", "Проблемы связи", "Программа" };
+    private readonly Panel[] pages = new Panel[14];
     private readonly Dictionary<int, FlowButton> navigation = new Dictionary<int, FlowButton>();
     private readonly Dictionary<int, FlowButton> tabs = new Dictionary<int, FlowButton>();
     private FlowButton exitButton;
@@ -23,6 +23,7 @@ internal sealed partial class MainWindow
     private static int Section(int page)
     {
         if (page == 1 || page == 2 || page == 7) return 8;
+        if (page >= 10) return 10;
         return page == 6 ? 3 : page;
     }
 
@@ -121,8 +122,8 @@ internal sealed partial class MainWindow
         mark.Paint += delegate(object sender, PaintEventArgs e) { Art.Logo(e.Graphics, mark.Width); };
         Caption(rail, "Zapret", 73, 18, 123, 35, 18, "", true);
         Caption(rail, "P O R T A B L E", 75, 50, 124, 19, 8, "muted", true);
-        int[] sections = { 0, 8, 5, 3, 4, 9 };
-        string[] glyphs = { "\uE80F", "\uE9E9", GamesAvailable ? "\uE7FC" : "\uE72E", "\uE9D9", "\uE713", "\uE8BD" };
+        int[] sections = { 0, 8, 5, 3, 4, 9, 10 };
+        string[] glyphs = { "\uE80F", "\uE9E9", GamesAvailable ? "\uE7FC" : "\uE72E", "\uE9D9", "\uE713", "\uE8BD", "\uE897" };
         for (int i = 0; i < sections.Length; i++)
         {
             int page = sections[i];
@@ -130,7 +131,7 @@ internal sealed partial class MainWindow
                 delegate { ShowPage(page); }, "nav", glyphs[i], 10.5f);
         }
         if (!GamesAvailable) hints.SetToolTip(navigation[5], "Игры в разработке");
-        railState = Caption(rail, "", 26, 435, 162, 85, 10, "tone", true);
+        railState = Caption(rail, "", 26, 483, 162, 85, 10, "tone", true);
         themeButton = ButtonAt(rail, "", 12, 580, 182, 44, delegate { ToggleTheme(); }, "nav");
         exitButton = ButtonAt(rail, "Выход", 12, 630, 182, 44, delegate { ConfirmExit(); }, "nav", "\uE7E8");
         hints.SetToolTip(exitButton, "Остановить программу и вернуть прежний DNS");
@@ -138,6 +139,7 @@ internal sealed partial class MainWindow
         heading = Caption(frame, titles[0], 234, 13, 404, 48, 20, "", true);
         ButtonAt(frame, "В трей", 868, 18, 120, 40, delegate { Hide(); }, "link", "\uE896");
         AddTabs(new[] { 8, 2, 1, 7 }, new[] { "ALT и DNS", "Рейтинг ALT", "Профили", "Конструктор" });
+        AddTabs(new[] { 10, 11, 12, 13 }, new[] { "Быстрый старт", "ALT и профили", "Проблемы связи", "Программа" });
         AddTabs(new[] { 3, 6 }, new[] { "Сеть и отчёты", "Проверки" });
         for (int i = 0; i < pages.Length; i++)
         {
@@ -152,6 +154,7 @@ internal sealed partial class MainWindow
         BuildUpdates();
         BuildFeedback();
         BuildWorkshop();
+        BuildGuide();
         if (scale != 1f) frame.Scale(new SizeF(scale, scale));
         AutoScroll = true;
         var area = Screen.FromControl(this).WorkingArea;
@@ -472,6 +475,54 @@ internal sealed partial class MainWindow
             delegate { ExportNamedProfile(); }, "", "\uE898");
     }
 
+    private FlowButton compareDns;
+    private string dnsBenchmark;
+
+    private async System.Threading.Tasks.Task CompareDnsAsync()
+    {
+        if (diagnosing != null || !compareDns.Enabled) return;
+        using (var cancel = new System.Threading.CancellationTokenSource())
+        {
+            diagnosing = cancel;
+            var original = run;
+            dnsBenchmark = null;
+            compareDns.Text = "Проверяем…";
+            UpdateAction();
+            try
+            {
+                var network = AutoPreset.NetworkKey();
+                var results = await System.Threading.Tasks.Task.WhenAll(RobloxDnsAlternative.Resolvers.Select(
+                    async provider => new { Name = provider.Name, Data = await System.Threading.Tasks.Task.Run(
+                        () => LocalDoh.Benchmark(provider, 6, cancel.Token), cancel.Token) }));
+                if (IsDisposed || exitRequested || cancel.IsCancellationRequested) return;
+                if (network == null || network != AutoPreset.NetworkKey() || original != run)
+                {
+                    ShowText("Сравнение DoH", "Подключение изменилось или не определено. Повторите тест.");
+                    return;
+                }
+                var ordered = results.OrderByDescending(x => x.Data.Received)
+                    .ThenBy(x => x.Data.Jitter ?? long.MaxValue).ThenBy(x => x.Data.Median ?? long.MaxValue).ToArray();
+                var best = ordered[0];
+                dnsBenchmark = string.Join("\n", ordered.Select(x => x.Name + " · " + x.Data.Describe()));
+                bool tie = ordered.Skip(1).Any(x => x.Data.Received == best.Data.Received &&
+                    x.Data.Jitter == best.Data.Jitter && x.Data.Median == best.Data.Median);
+                ShowText("Сравнение DoH", (best.Data.Received < 6 ? "Нет сервера с шестью успешными ответами." :
+                    tie ? "Несколько серверов показали одинаковый результат." : "Рекомендуем " + best.Name) +
+                    "\n\n" + dnsBenchmark + "\n\nСначала число ответов, затем джиттер и время DNS-запроса. " +
+                    "После двух первых неудач тест сервера прекращается. Это не пинг голосового канала. " +
+                    "DNS не изменён. Чтобы применить результат, выберите сервер в списке и включите DoH.");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { if (!IsDisposed && !exitRequested && !cancel.IsCancellationRequested)
+                ShowText("Сравнение DoH", "Не удалось завершить сравнение. DNS не изменён."); }
+            finally
+            {
+                diagnosing = null;
+                if (!IsDisposed) { compareDns.Text = "Сравнить DNS"; UpdateAction(); }
+            }
+        }
+    }
+
     private void BuildNetwork()
     {
         var dns = Card(pages[8], 247, 282);
@@ -479,7 +530,9 @@ internal sealed partial class MainWindow
         dnsState = Caption(dns, "", 21, 51, 700, 28, 11, "accent", true);
         dnsNote = Caption(dns, "", 21, 81, 710, 76);
         dnsModeLink = ButtonAt(dns, "", 21, 221, 312, 39, async delegate { await ToggleDnsAsync(); }, "primary");
-        ButtonAt(dns, "Адаптер и DNS", 351, 221, 380, 39, delegate
+        compareDns = ButtonAt(dns, "Сравнить DNS", 351, 221, 184, 39, async delegate { await CompareDnsAsync(); });
+        hints.SetToolTip(compareDns, "До 6 запросов на сервер без изменения DNS Windows.");
+        ButtonAt(dns, "Адаптер и DNS", 545, 221, 186, 39, delegate
         {
             ShowText("Адаптер и DNS", DnsNetworkSwitch.DescribeAdapter(dnsOverride) + "\n\n" +
                 AutoPreset.DnsLabel() + "\n" + (dnsOutcome ?? "") + "\n\nДополнительные проверки\n" +
@@ -525,7 +578,60 @@ internal sealed partial class MainWindow
         get { return dnsPicker.SelectedIndex <= 0 ? null : RobloxDnsAlternative.Resolvers[dnsPicker.SelectedIndex - 1]; }
     }
 
+    private void GuideCard(int page, int row, string title, string link, int target, string explanation)
+    {
+        var card = Card(pages[page], row * 153, 143);
+        Subtitle(card, title, 21, 14, 501);
+        ButtonAt(card, link, 526, 9, 208, 38, delegate { ShowPage(target); }, "link", null, 10);
+        Caption(card, explanation, 22, 46, 708, 86, 10.5f);
+    }
+
+    private void BuildGuide()
+    {
+        GuideCard(10, 0, "Первое подключение", "Обзор", 0,
+            "Закройте другие копии программы. Нажмите «Старт» и дождитесь результата. В автоподборе программа остановится на первом подходящем ALT. Его название появится над результатом.");
+        GuideCard(10, 1, "Как понять результат", "Проверки", 6,
+            "Семь проверок показывают, какие адреса ответили. Даже при 7 из 7 откройте нужное видео или зайдите в голосовой канал. Чтобы увидеть причину ошибки, выберите строку проверки.");
+        GuideCard(10, 2, "Свернуть или остановить", "Обзор", 0,
+            "Крестик и «В трей» оставляют подключение активным. Один щелчок по значку возвращает окно. «Стоп» выключает движок, но оставляет DoH. «Выход» завершает оба и возвращает прежний DNS.");
+        GuideCard(10, 3, "Если вы уже нашли рабочий ALT", "ALT и DNS", 8,
+            "Выберите его в списке. Нажмите «Выбрать для старта» или «Применить режим». Выбор сохранится после перезапуска. Для возврата к автоматическому поиску так же примените «Автоподбор».");
+        GuideCard(11, 0, "Как сравнить ALT", "Рейтинг ALT", 2,
+            "В ручном режиме и профиле нажмите «Сравнить ALT». Связь временно прервётся. После теста вернётся исходный режим. В автоподборе «Найти лучший ALT» может сразу сменить вариант.");
+        GuideCard(11, 1, "Как читать рейтинг", "Рейтинг ALT", 2,
+            "Главное — доступность. «Баланс качества» учитывает стабильность и даёт допуск 5 мс. «Приоритет пинга» выбирает меньшую задержку. Смените режим в настройках и повторите тест. Откройте строку для подробностей.");
+        GuideCard(11, 2, "Сохранить удачный вариант", "Профили", 1,
+            "На рабочем подключении нажмите «Сохранить как…» и задайте имя. В списке можно применить или экспортировать профиль. Импорт добавляет профиль в список. Для запуска выберите его отдельно.");
+        GuideCard(11, 3, "Собрать свой профиль", "Конструктор", 7,
+            "Выберите основной ALT и блок из другого варианта. Посмотрите результат через «Просмотреть BAT», сохраните как профиль и примените его. Если не уверены, начните со штатных ALT. Раздел игр пока в разработке.");
+        GuideCard(12, 0, "Если не открывается сайт", "ALT и DNS", 8,
+            "DoH шифрует запросы адресов сайтов. «Сравнить DNS» проверит три сервера без изменения настроек. При включении DoH для всего адаптера в режиме «Автоматически» пробуем Cloudflare, Google и Quad9 до первого успеха.");
+        GuideCard(12, 1, "YouTube открывается без видео", "Проверки", 6,
+            "Проверьте главную страницу и ролик отдельно. Если страница работает, а видео зависает, попробуйте другой ALT. Три проверки YouTube охватывают короткую ссылку, миниатюру и видеосервер.");
+        GuideCard(12, 2, "Высокий пинг в Discord", "ALT и DNS", 8,
+            "Сравните два ALT в одном голосовом канале без смены DNS. После переключения переподключитесь к звонку. Смотрите пинг и потери пакетов в Discord. Проверка Gateway API не измеряет задержку голоса.");
+        GuideCard(12, 3, "Как найти причину сбоя", "Диагностика", 3,
+            "Нажмите «Проверить сеть», изучите дополнительные адреса и отчёт о DNS. При проблемах запуска используйте самопроверку. История и резерв помогают вернуться к проверенным настройкам.");
+        GuideCard(13, 0, "Вход в Windows и внешний вид", "Настройки", 4,
+            "Можно отдельно включить запуск в трее, запуск ALT и включение DoH при входе. Здесь же меняется подтверждение выхода. Для смены темы нажмите кнопку над «Выходом» слева.");
+        GuideCard(13, 1, "Как обновиться", "Настройки", 4,
+            "Программа проверяет GitHub при запуске раз в день. Вручную нажмите «Проверить обновления». После согласия программа проверит подпись ZIP и перезапустится. Нажмите «Старт». Профили и списки сохраняются.");
+        GuideCard(13, 2, "Сообщить об ошибке", "Обратная связь", 9,
+            "Укажите ALT, режим DNS, действия и результат. Контакт необязателен. По желанию добавьте сводку и проверьте её перед отправкой. Пинг появится после проверки сети или рейтинга. Не указывайте пароли.");
+        GuideCard(13, 3, "Как удалить программу", "Настройки", 4,
+            "Выключите автозапуск и DoH, проверьте возврат DNS и нажмите «Выход». Для ZIP удалите папку копии. Для установки используйте удаление в Windows. Очистка данных доступна в установщике с 1.0.2. Сохраните нужные списки заранее.");
+    }
+
     private CheckBox confirmExit;
+    private PresetPicker rankingMode;
+    private Label rankingHint;
+
+    private void UpdateRankingHint()
+    {
+        rankingHint.Text = AutoPreset.PrioritizePing ?
+            "При равной доступности выигрывает меньший пинг, даже при разнице в 1 мс." :
+            "Учитываем стабильность. Разница в пинге до 5 мс не даёт преимущества.";
+    }
     private void BuildSettings()
     {
         var history = Card(pages[3], 357, 151);
@@ -553,14 +659,34 @@ internal sealed partial class MainWindow
         Caption(system, "В режиме автоподбора запускается последний рабочий ALT.", 22, 202, 704, 40);
         serviceNotice = Caption(system, "", 22, 239, 700, 44, 10, "tone");
         var about = Card(pages[4], 472, 192);
-        Subtitle(about, "Zapret Portable  " + ProductRelease.Version, 20, 18);
-        Caption(about, "Оболочка от x_b0dya_x   ·   На основе Flowseal и zapret2 от bol-van", 21, 64, 704, 36);
+        Subtitle(about, "Рейтинг ALT", 20, 20, 355);
+        AutoPreset.LoadRankingPreference();
+        rankingMode = Put(about, new PresetPicker { Font = Face(11), AccessibleName = "Режим рейтинга ALT" },
+            396, 13, 335, 39);
+        rankingMode.Items.AddRange(new object[] { "Баланс качества", "Приоритет пинга" });
+        rankingMode.SelectedIndex = AutoPreset.PrioritizePing ? 1 : 0;
+        rankingHint = Caption(about, "", 21, 54, 710, 38, 10.5f);
+        UpdateRankingHint();
+        rankingMode.SelectedIndexChanged += delegate
+        {
+            bool ping = rankingMode.SelectedIndex == 1;
+            if (ping == AutoPreset.PrioritizePing) return;
+            if (!AutoPreset.SaveRankingPreference(ping))
+            {
+                rankingMode.SelectedIndex = AutoPreset.PrioritizePing ? 1 : 0;
+                rankingHint.Text = "Не удалось сохранить режим. Остался прежний выбор.";
+                return;
+            }
+            UpdateRankingHint();
+            hints.SetToolTip(rankingHint, "Чтобы пересчитать рейтинг, запустите полный тест ALT.");
+        };
         confirmExit = StartupOption(about, "Спрашивать перед выходом при активном подключении", "confirm-exit", true, 96);
-        Caption(about, "Крестик скрывает окно. Один клик по значку в трее открывает его.", 21, 146, 704, 40, 10.5f);
+        Caption(about, "Zapret Portable " + ProductRelease.Version + "   ·   x_b0dya_x   ·   На основе Flowseal и zapret2 от bol-van", 21, 146, 710, 36, 10.5f);
     }
 
     private void ShowPage(int page, bool refresh = true)
     {
+        if (currentPage == 9 && page != 9 && !feedbackBusy) attachMetrics.Checked = false;
         currentPage = page;
         int section = Section(page);
         heading.Text = titles[section];
@@ -588,7 +714,9 @@ internal sealed partial class MainWindow
     {
         applyMode.Enabled = presets.Enabled && presets.SelectedItem != null && (missingManual || presets.SelectedItem != configuredSelection);
         applyMode.Text = run == null ? "Выбрать для старта" : "Применить режим";
-        settingsNote.Text = presets.SelectedIndex <= 0 ?
+        settingsNote.Text = applyMode.Enabled ?
+            "Выбор ещё не применён. Нажмите «" + applyMode.Text + "» перед полным тестом." :
+            presets.SelectedIndex <= 0 ?
             "При автоподборе остановимся на первом рабочем ALT." :
             presets.SelectedItem is NamedProfile ? "Если связь ухудшится, попробуем вернуть прежний ALT." :
             "Запомним этот ALT после применения. Проверки не переключат его автоматически.";
@@ -634,6 +762,8 @@ internal sealed partial class MainWindow
         resultsTitle.Text = "Доступность сервисов" + (checks.HasValue ? "    " + passed + " из " + total +
             "   ·   " + DateTime.Now.ToString("HH:mm") : "");
         if (!changingDns && report != null) dnsMessage = null;
+        feedbackPing = null;
+        dnsBenchmark = null;
         readings = report == null ? new ProbeResult[0] : report.Results.ToArray();
         var primary = readings.Where(row => (row.Probe.Check & expected) != 0).ToArray();
         int problems = primary.Count(row => !row.Passed);
@@ -758,6 +888,7 @@ internal sealed partial class MainWindow
             networkDelay.Start();
         bool canEdit = !busy && diagnosing == null && configuredSelection != null &&
             (run == null ? !driverCleanupNeeded : activeChoice != null);
+        rankingMode.Enabled = !busy && diagnosing == null && !exitRequested;
         bool auto = configuredSelection != null && configuredSelection == presets.Items[0];
         action.Text = switchingService ? "Служба…" : stopping ? "Остановка…" : restoringConfiguration ? "Возврат…" :
             selection != null ? "Отмена" : switchingConfiguration ? "Смена…" :
@@ -777,7 +908,7 @@ internal sealed partial class MainWindow
         UpdateDnsState();
         selfCheckShortcut.Enabled = selfCheckButton.Enabled = !busy && diagnosing == null && !checkingSystem && !exitRequested;
         diagnoseLink.Enabled = !busy && (run == null || activeChoice != null);
-        dnsModeLink.Enabled = diagnoseLink.Enabled && diagnosing == null;
+        compareDns.Enabled = dnsModeLink.Enabled = diagnoseLink.Enabled && diagnosing == null;
         dnsShortcut.Enabled = dnsModeLink.Enabled;
         if (!DnsNetworkSwitch.CanSetDns && dnsOverride == null)
         {
@@ -803,8 +934,8 @@ internal sealed partial class MainWindow
         auditLink.Enabled = presetAudit != null && presetAudit.HasEntries && !busy;
         checksLink.Enabled = !busy && !string.IsNullOrEmpty(checkDetails);
         checksLink.Text = readings.Length == 0 ? "Последний отчёт" : "Весь отчёт";
-        fullTestLink.Enabled = canEdit && auto && !HasPendingGames;
-        fullTestLink.Text = !auto ? "Нужен автоподбор" : "Найти лучший ALT";
+        fullTestLink.Enabled = canEdit && !missingManual && !HasPendingGames;
+        fullTestLink.Text = auto ? "Найти лучший ALT" : "Сравнить ALT";
         var named = configuredSelection as NamedProfile;
         string mode = named != null ? "Профиль · " + named.Name :
             configuredSelection == null ? "Нет пресетов" : auto ? "Автоподбор" : "Ручной режим";
