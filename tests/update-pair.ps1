@@ -57,7 +57,7 @@ try {
     foreach($name in 'Program.cs','Session.cs'){Edit-Fixture $name 'Local\FlowsealPortable-' "Local\Test-$id-"}
     Edit-Fixture 'Program.cs' 'StartUpdateCheck();' 'Releases.Transport = Receive; StartUpdateCheck(); StartPair();'
     # Keep the actual task command, ownership and upgrade logic, substitute only the scheduler and identity.
-    $startup=[IO.File]::ReadAllText((Join-Path $app 'LogonStartup.cs')).Replace('class LogonStartup','class PairStartup').Replace('LogonStartup.Digest','PairStartup.Digest')
+    $startup=[IO.File]::ReadAllText((Join-Path $app 'src\LogonStartup.cs')).Replace('class LogonStartup','class PairStartup').Replace('LogonStartup.Digest','PairStartup.Digest')
     $startup=$startup -replace '(?s)internal static string Volume\(string executable\).*?internal static string Digest','internal static string Volume(string executable) {return "42";} internal static string Digest'
     $startup=$startup -replace '(?s)private static string CurrentUser\(\).*?private sealed class Registration','private static string CurrentUser() {return "test";} private static dynamic Scheduler() {return new PairScheduler();} private sealed class Registration'
     if ($startup.Contains('Activator.CreateInstance') -or !$startup.Contains('new PairScheduler()')){throw 'Unsafe scheduler substitution'}

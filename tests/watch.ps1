@@ -4,7 +4,7 @@ $bin = Join-Path $root 'bin'
 New-Item -ItemType Directory -Path $bin | Out-Null
 try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'EngineRun.cs')).Replace('winws2','TestSleeper')
+    $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'src\EngineRun.cs')).Replace('winws2','TestSleeper')
     [IO.File]::WriteAllText((Join-Path $root 'Engine.cs'),$source)
     [IO.File]::WriteAllText((Join-Path $root 'test.bat'),'@bin\TestSleeper.exe')
     $test = Join-Path $root 'Run.cs'

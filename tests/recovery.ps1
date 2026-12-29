@@ -4,8 +4,8 @@ $stage = Join-Path $PSScriptRoot ('recovery-' + [Guid]::NewGuid().ToString('N'))
 $dir = Join-Path $stage 'portable'
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
-    $dns = [IO.File]::ReadAllText((Join-Path $app 'DnsNetworkSwitch.cs'))
-    $task = [IO.File]::ReadAllText((Join-Path $app 'DnsRecovery.cs'))
+    $dns = [IO.File]::ReadAllText((Join-Path $app 'src\DnsNetworkSwitch.cs'))
+    $task = [IO.File]::ReadAllText((Join-Path $app 'src\DnsRecovery.cs'))
     $task = $task -replace '(?s)internal static readonly string Root = .*?;','internal static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;'
     $task = $task -replace '(?s)private static dynamic Scheduler.*?private static FileSystemWatcher files;','private static FileSystemWatcher files; internal static Process guard;'
     $task = $task.Replace('#endif','').Replace('#else','').Replace('Scheduler().GetFolder(@"\").DeleteTask(TaskName(key), 0);','File.WriteAllText(Path.Combine(Root, "done"), key);')
@@ -63,7 +63,7 @@ try {
     $owner = Join-Path $stage 'OwnerTest.exe'
     foreach ($entry in 'DnsRecovery','DnsNetworkSwitch') {
         $dest = if ($entry -eq 'DnsRecovery') { $exe } else { $owner }
-        & $compiler /nologo /target:exe "/main:$entry" /platform:x64 /codepage:65001 "/out:$dest" $src $guard (Join-Path $app 'DnsProviders.cs')
+        & $compiler /nologo /target:exe "/main:$entry" /platform:x64 /codepage:65001 "/out:$dest" $src $guard (Join-Path $app 'src\DnsProviders.cs')
         if ($LASTEXITCODE) { throw 'Test compile failed' }
     }
     & $owner observe

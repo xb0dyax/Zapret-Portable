@@ -4,7 +4,7 @@ $root = Join-Path $PSScriptRoot ('session-'+$id)
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $owner = $null
 try {
-    $text = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 'Session.cs')).Replace('FlowsealPortable-', 'TestSession-'+$id+'-')
+    $text = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 'src\Session.cs')).Replace('FlowsealPortable-', 'TestSession-'+$id+'-')
     $text = $text.Replace('MessageBox.Show(', 'Console.WriteLine(')
     $text += [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'SessionStub.cs'))
     $src = Join-Path $root 'Test.cs'

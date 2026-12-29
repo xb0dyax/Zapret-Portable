@@ -7,7 +7,7 @@ New-Item -ItemType Directory -Force -Path $stage,$shots | Out-Null
 try {
     $source = foreach ($name in 'Program','Session','Assistant','WindowTheme','Dashboard','Ranking','AutoPreset','GameProfiles','Updates','ReleasePackage','Feedback',
         'NamedProfiles','NetworkDiagnostics','PresetChoice','PresetAudit','RobloxCdnDns','RobloxDnsAlternative','PingDiagnostics','LocalDoh','DnsProviders') {
-        $text = [IO.File]::ReadAllText((Join-Path $app ($name + '.cs')))
+        $text = [IO.File]::ReadAllText((Join-Path (Join-Path $app 'src') ($name + '.cs')))
         $text = $text.Replace('Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)', 'AppDomain.CurrentDomain.BaseDirectory')
         $text = $text.Replace('ContextMenuStrip = trayMenu, Visible = true','ContextMenuStrip = trayMenu, Visible = false')
         if ($name -eq 'Program') {

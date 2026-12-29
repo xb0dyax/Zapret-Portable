@@ -3,7 +3,7 @@ $root = Join-Path $PSScriptRoot ('startup-' + [guid]::NewGuid().ToString('N'))
 $dir = Join-Path $root "тест & ' (x) [2] `$abc"
 [IO.Directory]::CreateDirectory($dir) | Out-Null
 try {
-    $source = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 'LogonStartup.cs'))
+    $source = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 'src\LogonStartup.cs'))
     $source = $source.Replace('internal static','public static')
     # Read-only task inspection against a fake scheduler, without querying Windows tasks.
     $source = $source.Replace('Scheduler().GetFolder(@"\")', 'FakeFolder.Instance')

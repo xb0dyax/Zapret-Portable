@@ -33,13 +33,13 @@ function New-PortableLauncher([string]$stage,[string[]]$paths) {
     $sources = 'Program.cs', 'Session.cs', 'Assistant.cs', 'WindowTheme.cs', 'Dashboard.cs', 'Ranking.cs', 'EngineRun.cs', 'AutoPreset.cs', 'GameProfiles.cs', 'ExternalFlowseal.cs',
         'PortableWinDivert.cs', 'LogonStartup.cs', 'PresetChoice.cs', 'NetworkDiagnostics.cs', 'PingDiagnostics.cs','Updates.cs','ReleasePackage.cs',
         'PresetAudit.cs', 'NamedProfiles.cs', 'RobloxCdnDns.cs', 'RobloxDnsAlternative.cs', 'DnsNetworkSwitch.cs', 'LocalDoh.cs', 'DnsRecovery.cs', 'DnsProviders.cs' |
-        ForEach-Object { Join-Path $PSScriptRoot $_ }
-    $sources += Join-Path $PSScriptRoot 'Feedback.cs'
+        ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'src') $_ }
+    $sources += Join-Path $PSScriptRoot 'src\Feedback.cs'
     $recovery = Join-Path $stage 'DnsRestore.exe'
     $buildInfo = Join-Path $stage 'CopyNumber.cs'
     $validatedKey = $null
     $endpoint = Join-Path $stage 'feedback-url.txt'
-    $restoreSources = 'DnsNetworkSwitch.cs', 'DnsRecovery.cs', 'DnsProviders.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $restoreSources = 'DnsNetworkSwitch.cs', 'DnsRecovery.cs', 'DnsProviders.cs' | ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'src') $_ }
     try {
         $extra = @()
         if ($FeedbackUrl) {
@@ -54,7 +54,7 @@ function New-PortableLauncher([string]$stage,[string[]]$paths) {
             [IO.File]::WriteAllText($validatedKey, $pub)
             $extra += "/resource:$validatedKey,release-key.xml"
         }
-        & $compiler /nologo /nowarn:0649 /target:exe /codepage:65001 "/out:$iconTool" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'IconBuilder.cs') (Join-Path $PSScriptRoot 'WindowTheme.cs')
+        & $compiler /nologo /nowarn:0649 /target:exe /codepage:65001 "/out:$iconTool" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'src\IconBuilder.cs') (Join-Path $PSScriptRoot 'src\WindowTheme.cs')
         if ($LASTEXITCODE) { throw 'Icon compilation failed.' }
         & $iconTool $icon
         if ($LASTEXITCODE) { throw 'Icon generation failed.' }

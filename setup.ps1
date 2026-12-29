@@ -19,7 +19,7 @@ try {
     # Keep the build tools and artwork outside the files installed on the user's PC.
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $art = Join-Path $stage 'Artwork.exe'
-    & $csc /nologo /nowarn:0649 /target:exe /codepage:65001 "/out:$art" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'IconBuilder.cs') (Join-Path $PSScriptRoot 'WindowTheme.cs')
+    & $csc /nologo /nowarn:0649 /target:exe /codepage:65001 "/out:$art" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'src\IconBuilder.cs') (Join-Path $PSScriptRoot 'src\WindowTheme.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Icon compilation failed.' }
     & $art (Join-Path $stage 'Setup.ico') --setup
     if ($LASTEXITCODE -ne 0) { throw 'Setup artwork generation failed.' }
