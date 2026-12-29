@@ -132,7 +132,7 @@ internal sealed partial class MainWindow
         if (!GamesAvailable) hints.SetToolTip(navigation[5], "Игры в разработке");
         railState = Caption(rail, "", 26, 435, 162, 85, 10, "tone", true);
         themeButton = ButtonAt(rail, "", 12, 580, 182, 44, delegate { ToggleTheme(); }, "nav");
-        exitButton = ButtonAt(rail, "Выход", 12, 630, 182, 44, delegate { RequestExit(); }, "nav", "\uE7E8");
+        exitButton = ButtonAt(rail, "Выход", 12, 630, 182, 44, delegate { ConfirmExit(); }, "nav", "\uE7E8");
         hints.SetToolTip(exitButton, "Остановить программу и вернуть прежний DNS");
         Caption(rail, "Zapret Portable  " + ProductRelease.Version, 26, 703, 170, 35, 9.5f);
         heading = Caption(frame, titles[0], 234, 13, 404, 48, 20, "", true);
@@ -525,6 +525,7 @@ internal sealed partial class MainWindow
         get { return dnsPicker.SelectedIndex <= 0 ? null : RobloxDnsAlternative.Resolvers[dnsPicker.SelectedIndex - 1]; }
     }
 
+    private CheckBox confirmExit;
     private void BuildSettings()
     {
         var history = Card(pages[3], 357, 151);
@@ -554,7 +555,8 @@ internal sealed partial class MainWindow
         var about = Card(pages[4], 472, 192);
         Subtitle(about, "Zapret Portable  " + ProductRelease.Version, 20, 18);
         Caption(about, "Оболочка от x_b0dya_x   ·   На основе Flowseal и zapret2 от bol-van", 21, 64, 704, 36);
-        Caption(about, "Крестик скрывает окно. «Выход» останавливает программу и возвращает DNS.\nЧтобы закрепить программу, нажмите правой кнопкой на её значок на панели задач и выберите «Закрепить на панели задач».", 21, 103, 704, 82, 10.5f);
+        confirmExit = StartupOption(about, "Спрашивать перед выходом при активном подключении", "confirm-exit", true, 96);
+        Caption(about, "Крестик скрывает окно. Один клик по значку в трее открывает его.", 21, 146, 704, 40, 10.5f);
     }
 
     private void ShowPage(int page, bool refresh = true)

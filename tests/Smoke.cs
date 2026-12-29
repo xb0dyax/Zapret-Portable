@@ -193,6 +193,7 @@ internal sealed partial class MainWindow
         }
     }
 
+    private int exitAnswer;
     private async Task CheckReleaseUi(string folder)
     {
         CheckPackages();
@@ -293,20 +294,33 @@ internal sealed partial class MainWindow
         await CheckUpdatesAsync(false);
         Verify(requests == 1 && !prematureMarker && retryOnConnection && Preferences.Read("available-version") == "" &&
             Preferences.Read("update-day") == Today && !trayUpdate.Available, "offline clears old offer, allows retry");
-        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.2\"}"); };
+        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.3\"}"); };
         await CheckUpdatesAsync(false);
         await CheckUpdatesAsync(false);
         Verify(!Visible && requests == 2 && !retryOnConnection && trayUpdate.Available && Preferences.Read("notice-day") == Today,
             "one daily update check and one retry with tray action, no window");
         ShowAvailable(null);
         StartUpdateCheck();
-        Verify(availableVersion == "1.0.2" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
+        Verify(availableVersion == "1.0.3" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
         Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.1\"}", "1.0.2") == null, "ignore older version");
         OpenWindow();
-        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.2"), "update in opened window");
+        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.3"), "update in opened window");
         Snapshot(folder, "release-update");
         FormClosing += delegate(object sender, FormClosingEventArgs e) { e.Cancel = true; };
+        var keyMessage = Message.Create(exitButton.Handle, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
+        Verify(exitButton.PreProcessMessage(ref keyMessage) && !exitRequested, "ignore Enter");
+        keyMessage.WParam = (IntPtr)Keys.Space;
+        Verify(exitButton.PreProcessMessage(ref keyMessage) && !exitRequested, "ignore Space");
+        Hide();
+        TrayMouseClick(null, new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0));
+        Verify(!Visible, "right click keeps window hidden");
+        TrayMouseClick(null, new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0));
+        Verify(Visible && confirmExit.Checked, "single click opens window");
         exitButton.PerformClick();
+        Verify(!exitRequested && run != null && confirmExit.Checked, "cancel exit");
+        exitAnswer = 2;
+        exitButton.PerformClick();
+        Verify(Preferences.Read("confirm-exit") == "0", "save exit choice");
         for (int i = 0; i < 50 && (run != null || stopping); i++) await Task.Delay(20);
         Verify(exitRequested && run == null && !stopping, "window exit stops engine");
         // This fixture disposes the shared single-window fonts. Run it after all snapshots.

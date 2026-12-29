@@ -212,9 +212,9 @@ internal sealed partial class MainWindow : Form
         trayMenu.Items.Add(trayAction);
         AddTrayControls();
         AddUpdateTrayItem();
-        trayMenu.Items.Add("Выход", null, delegate { RequestExit(); });
+        trayMenu.Items.Add("Выход", null, delegate { ConfirmExit(); });
         tray = new NotifyIcon { Icon = Icon, ContextMenuStrip = trayMenu, Visible = true };
-        tray.DoubleClick += delegate { OpenWindow(); };
+        tray.MouseClick += TrayMouseClick;
         monitor = new System.Windows.Forms.Timer { Interval = 400 };
         networkDelay.Tick += async delegate { await CheckNetworkChangeAsync(); };
         monitor.Tick += delegate { Poll(); };
@@ -1549,7 +1549,7 @@ internal sealed partial class MainWindow : Form
                 throw new InvalidOperationException("Настройки DNS на адаптере изменились во время проверки.", failure);
             if (failure != null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-            dnsOutcome = rejection + " Прежние настройки DNS восстановлены.";
+            dnsOutcome = resolver.Name + " · " + rejection + " Прежние настройки DNS восстановлены.";
             return new DnsVerification(false, retryNote + rejection + " Прежние настройки DNS восстановлены.\n" +
                 verified.DescribeChecks(targets | Reachable.MainSites | Reachable.Controls | regressed));
         }
@@ -1740,10 +1740,10 @@ internal sealed partial class MainWindow : Form
         string partial = PresetResult.Describe(checks) + " · " +
             string.Join(", ", NetworkDiagnostics.SelectedProbes(games)
                 .Where(probe => (probe.Check & missing) != 0).Select(probe => new Uri(probe.Url).Host).Distinct().Take(2));
-        SetStatus(full ? "Подключение работает" : imagesOnly ? "Не загрузились картинки Roblox" :
+        SetStatus(full ? "Основные проверки прошли" : imagesOnly ? "Не загрузились картинки Roblox" :
             dnsOnly ? "Не найдены адреса" : (checks & expected) == 0
                 ? "Проверки не прошли" : "Часть проверок не прошла",
-            full ? "Все основные проверки пройдены. Окно можно свернуть." :
+            full ? "Проверьте главную YouTube и запуск видео в браузере." :
                 dnsOnly && dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
                 partial + " · Включите DoH." :
                 report != null && (report.DnsFailures & expected) != 0 ?
@@ -2247,6 +2247,32 @@ internal sealed partial class MainWindow : Form
         {
             MessageBox.Show(this, error.Message, "Журнал");
         }
+    }
+
+    private void TrayMouseClick(object sender, MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && !exitRequested && Enabled) OpenWindow();
+    }
+
+    private bool askingExit;
+    private void ConfirmExit()
+    {
+        if (askingExit || exitRequested || !Enabled) return;
+        if (confirmExit.Checked && (run != null || selection != null || changingDns || dnsOverride != null || stopping || switchingConfiguration))
+        {
+            askingExit = true;
+            try
+            {
+                if (!Visible || WindowState == FormWindowState.Minimized) OpenWindow();
+                int answer = Ask("Выйти из Zapret Portable?",
+                    "Программа остановит Zapret и выключит активный DoH. При выключении DoH она вернёт прежний DNS. Чтобы оставить подключение, скройте окно крестиком.",
+                    "Остаться", "Выйти", "Выйти и больше не спрашивать");
+                if (answer != 1 && answer != 2) return;
+                if (answer == 2) confirmExit.Checked = false;
+            }
+            finally { askingExit = false; }
+        }
+        RequestExit();
     }
 
     private void RequestExit()

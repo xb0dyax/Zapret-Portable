@@ -16,7 +16,7 @@ try {
             if (!$text.Contains('BackupNotice = content')) { throw 'Backup notice substitution failed.' }
         }
         if ($name -eq 'Assistant') {
-            $text = $text.Replace('int selected = -1;', 'if (title == "Исправить подключение") return AnswerRepairDialog(note, answers); int selected = -1;')
+            $text = $text.Replace('int selected = -1;', 'if (title == "Выйти из Zapret Portable?") return exitAnswer; if (title == "Исправить подключение") return AnswerRepairDialog(note, answers); int selected = -1;')
             if (!$text.Contains('return AnswerRepairDialog(note, answers);')) { throw 'Repair dialog substitution failed.' }
             $text = $text.Replace('int selected = -1;', 'if (title == "Ошибка DNS") { DnsPrompts++; if (changeNetworkOnConsent) AutoPreset.TestNetwork = "changed-on-consent"; return DnsAnswer; } if (title == "Вернуть резерв") { BackupPrompts++; return BackupAnswer; } int selected = -1;')
         }

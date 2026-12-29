@@ -110,7 +110,9 @@ internal sealed partial class MainWindow
             readings.Any(r => r.Dns && r.Probe.IsPrimary) && dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
                 "Адреса не найдены. Попробуйте включить DoH." :
             readings.Any(r => !r.Passed && r.Probe.IsPrimary) ? "Есть проблемы. Проверим, что можно исправить." :
-            readings.Length == 0 ? "Результаты появятся после запуска." : "Проверяем связь с сайтами. Видео и голос можно проверить в приложении.";
+            readings.Length == 0 ? "Результаты появятся после запуска." : dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
+                "Не открывается YouTube? При ошибке DNS попробуйте включить DoH." :
+                "Главная YouTube не входит в оценку. Проверьте её в браузере.";
     }
 
     private FlowButton selfCheckButton, selfCheckShortcut;
@@ -414,7 +416,9 @@ internal sealed partial class MainWindow
                 var rows = sites.Where(r => (r.Probe.Check & group) != 0).ToArray();
                 if (rows.Length == 0) continue;
                 lines.Add(rows[0].Probe.Name.Split('·')[0].Trim() + " · " + rows.Count(r => r.Passed) + " из " + rows.Length);
-                lines.AddRange(rows.Where(r => !r.Passed).Select(SupportReading));
+                if (group == Reachable.YouTubeSites)
+                    lines.Add("Главная страница и воспроизведение видео в оценку не входят.");
+                lines.AddRange(rows.Where(r => group == Reachable.YouTubeSites || !r.Passed).Select(SupportReading));
             }
             var games = readings.Where(r => r.Probe.IsPrimary && (r.Probe.Check & Reachable.MainSites) == 0).ToArray();
             if (games.Length != 0)

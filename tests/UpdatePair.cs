@@ -60,11 +60,11 @@ internal sealed partial class MainWindow
             checks++;
             if (fault == "withdrawn") throw new Releases.LatestUnavailableException();
             if (fault == "lookup") throw new IOException("offline");
-            if (fault == "changed") return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.2\"}");
-            return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.1\",\"draft\":false,\"prerelease\":false}");
+            if (fault == "changed") return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.3\"}");
+            return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.2\",\"draft\":false,\"prerelease\":false}");
         }
-        const string zip = "Zapret-Portable-v1.0.1.zip";
-        const string expected = "https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.1/" + zip;
+        const string zip = "Zapret-Portable-v1.0.2.zip";
+        const string expected = "https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/" + zip;
         if (url != expected && url != expected + ".sig") throw new Exception("URL");
         downloads++;
         bool sig = url != expected;
@@ -88,7 +88,7 @@ internal sealed partial class MainWindow
             File.WriteAllText(path, "данные до обновления");
         }
         string hash = PairStartup.Digest(exe);
-        var package = Releases.Fetch("1.0.1");
+        var package = Releases.Fetch("1.0.2");
         foreach (bool locked in new[]{ true, false }) {
             bool failed = false, reachedCommit = false;
             using (var held = locked ? File.OpenRead(exe) : null) {
@@ -134,7 +134,7 @@ internal sealed partial class MainWindow
                 string actual = typeof(Program).Assembly.GetName().Version.ToString(3);
                 if (Environment.GetCommandLineArgs().Length == 2 &&
                     Environment.GetCommandLineArgs()[1] == "--after-update") {
-                    CheckPair(actual == "1.0.1" && run == null && !checkingUpdates, "new process after update");
+                    CheckPair(actual == "1.0.2" && run == null && !checkingUpdates, "new process after update");
                     CheckPair(checks == 0 && availableVersion == null && !trayUpdate.Available, "no stale prompt or duplicate daily query");
                     CheckPair(Preferences.Read("dns-choice") == "Quad9" && Preferences.Read("startup") == "1"
                         && startupEnabled && profiles.Count == 1, "preferences and profile reload");
@@ -144,8 +144,8 @@ internal sealed partial class MainWindow
                     RequestExit();
                     return;
                 }
-                CheckPair(actual == "1.0.0" && checks == 1 && !checkingUpdates &&
-                    availableVersion == "1.0.1" && trayUpdate.Available && !Visible &&
+                CheckPair(actual == "1.0.1" && checks == 1 && !checkingUpdates &&
+                    availableVersion == "1.0.2" && trayUpdate.Available && !Visible &&
                     Preferences.Read("notice-day") == Today, "daily hidden startup and tray action");
                 CheckPair(UpdateLogonSetting(true,false) && startupEnabled &&
                     File.ReadAllText(Path.Combine(PairRoot,"fake-task.txt")).Contains(PairStartup.Digest(Application.ExecutablePath)),
@@ -167,7 +167,7 @@ internal sealed partial class MainWindow
                     fault = problem;
                     int before = checks;
                     await InstallUpdateAsync();
-                    string expectedVersion = problem == "changed" ? "1.0.2" : null;
+                    string expectedVersion = problem == "changed" ? "1.0.3" : null;
                     CheckPair(checks == before + 1 && downloads == 0 && availableVersion == expectedVersion &&
                         (Preferences.Read("available-version") ?? "") == (expectedVersion ?? "") &&
                         trayUpdate.Available == (expectedVersion != null) && updateBanner.Visible == trayUpdate.Available &&
@@ -177,7 +177,7 @@ internal sealed partial class MainWindow
                         problem + " stops before download, engine and DNS intact");
                     fault = "";
                     await CheckUpdatesAsync(true);
-                    CheckPair(availableVersion == "1.0.1", "stable release visible again");
+                    CheckPair(availableVersion == "1.0.2", "stable release visible again");
                 }
                 foreach (string problem in new[]{"offline","signature","payload"}) {
                     fault = problem;

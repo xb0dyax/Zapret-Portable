@@ -294,6 +294,13 @@ internal class FlowButton : Button
     internal string Glyph;
     private bool hot, pressed;
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        Keys key = keyData & Keys.KeyCode;
+        if (key == Keys.Enter || key == Keys.Space) return true;
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     internal FlowButton()
     {
         Cursor = Cursors.Hand;
