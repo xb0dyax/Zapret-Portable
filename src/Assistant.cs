@@ -103,16 +103,15 @@ internal sealed partial class MainWindow
     private void UpdateHelpers(bool canEdit)
     {
         UpdateTrayIcon();
-        fix.Visible = readings.Any(r => !r.Passed && r.Probe.IsPrimary);
+        fix.Visible = run != null || readings.Any(r => !r.Passed && r.Probe.IsPrimary);
         fix.Enabled = canEdit && !HasPendingGames;
         foreach (var button in helpButtons) button.Enabled = fix.Enabled;
         resultAdvice.Text = HasPendingGames ? "Сначала примените или отмените выбор игр." :
             readings.Any(r => r.Dns && r.Probe.IsPrimary) && dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
                 "Адреса не найдены. Попробуйте включить DoH." :
             readings.Any(r => !r.Passed && r.Probe.IsPrimary) ? "Есть проблемы. Проверим, что можно исправить." :
-            readings.Length == 0 ? "Результаты появятся после запуска." : dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
-                "Не открывается YouTube? При ошибке DNS попробуйте включить DoH." :
-                "Главная YouTube не входит в оценку. Проверьте её в браузере.";
+            readings.Length == 0 ? "Результаты появятся после запуска." :
+                "Если сайт не открывается, повторите проверку или попробуйте другой ALT.";
     }
 
     private FlowButton selfCheckButton, selfCheckShortcut;
@@ -475,9 +474,106 @@ internal sealed partial class MainWindow
         UpdateAction();
     }
 
+    private int RepairAlt()
+    {
+        return activeChoice == null ? Usage.Names.Length :
+            activeChoice.Donor == null ? Usage.Id(activeChoice.Base) : Usage.Names.Length - 1;
+    }
+
+    private int RepairDns()
+    {
+        return changingDns || CurrentDnsMode == null ? 0 : dnsOverride == null ? 1 :
+            dnsOverride.Provider == "Cloudflare" ? 2 : dnsOverride.Provider == "Google Public DNS" ? 3 :
+            dnsOverride.Provider == "Quad9" ? 4 : 0;
+    }
+
     private async Task HelpAsync(GameProfile game)
     {
         if (!fix.Enabled || exitRequested) return;
+        if (game != null) { await CheckConnectionAsync(game); return; }
+        int before = RepairAlt(), dns = RepairDns();
+        bool passed = false;
+        try { await CheckConnectionAsync(null, () => passed = true); }
+        finally
+        {
+            if (!IsDisposed && !portableFolderLost)
+                usage.Repair(before, RepairAlt(), dns, RepairDns(), passed);
+        }
+    }
+
+    private static string RepairNetwork()
+    {
+        try { return AutoPreset.NetworkKey(); }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { return null; }
+    }
+
+    // A successful probe cannot confirm playback. Only an explicit answer may change the saved choice.
+    private async Task OfferAlternativeAsync()
+    {
+        var original = activeChoice;
+        var owner = run;
+        var games = activeGames;
+        var mode = configuredSelection;
+        var network = RepairNetwork();
+        var dns = CurrentDnsMode;
+        int count = readings.Count(r => r.Probe.IsPrimary);
+        string note = "Все проверки пройдены (" + count + "/" + count + "). Если сайт или видео не открывается, " +
+            "можно попробовать другой ALT. Связь временно прервётся. Без подтверждения вернём прежний вариант.";
+        if (Ask("Исправить подключение", note, "Попробовать другой ALT", "Оставить текущий") != 0)
+        {
+            if (owner == run && !exitRequested) resultAdvice.Text = "Оставили текущий ALT. Если проблема повторится, можно попробовать другой ALT.";
+            return;
+        }
+        if (exitRequested || owner != run || activeChoice != original || mode != configuredSelection || !fix.Enabled) return;
+        if (network == null || network != RepairNetwork() || dns == null || dns != CurrentDnsMode)
+        {
+            resultAdvice.Text = "Сеть или DNS изменились. Повторите проверку.";
+            return;
+        }
+        var skipped = new HashSet<string> { original.Base };
+        while (!exitRequested && activeChoice != null)
+        {
+            PresetResult trial = null;
+            await SwitchConfigurationAsync(presets.Items[0], games, repair: skipped, previewRepair: x => trial = x);
+            if (exitRequested || activeChoice == null) return;
+            if (trial == null || run != trial.Run || !Visible || network != RepairNetwork() || dns != CurrentDnsMode) break;
+            bool manual = mode != presets.Items[0];
+            int answer = Ask("Исправить подключение", "Сейчас работает " + Friendly(activeChoice.Base) +
+                ". Проверьте сайт или видео. Проблема решена?" +
+                (manual ? " При подтверждении закрепим этот ALT вручную." : " При подтверждении сохраним автоподбор."),
+                "Да, всё работает", "Нет, попробовать другой ALT", "Вернуть исходные настройки");
+            if (exitRequested || run != trial.Run || activeChoice != trial.Choice) return;
+            if (network != RepairNetwork() || dns != CurrentDnsMode) break;
+            if (answer == 1) continue;
+            if (answer != 0) break;
+            try
+            {
+                CommitConfiguration(manual ? (object)trial.Choice.Base : mode, games);
+                if (!manual)
+                {
+                    try { AutoPreset.Remember(trial, games, presetAudit); }
+                    catch (System.Net.NetworkInformation.NetworkInformationException) { presetAudit.SaveFailed("историю ALT"); }
+                }
+                undoChoice = original;
+                undoGames = games;
+                UpdateAction();
+                Preferences.Record("Исправить подключение · пользователь подтвердил работу");
+                return;
+            }
+            catch (Exception error)
+            {
+                if (!(error is IOException || error is UnauthorizedAccessException || error is InvalidOperationException ||
+                    error is InvalidDataException)) throw;
+                Preferences.Record("Исправить подключение · не удалось сохранить выбор");
+                break;
+            }
+        }
+        if (!exitRequested && activeChoice != null && activeChoice != original)
+            await SwitchConfigurationAsync(presets.Items[0], games, restore: original, previewRepair: x => {});
+    }
+
+    private async Task CheckConnectionAsync(GameProfile game, Action passed = null)
+    {
         string title = game == null ? "Исправить подключение" : game.Name;
         int issue = -1;
         if (game != null)
@@ -559,7 +655,8 @@ internal sealed partial class MainWindow
             .Select(r => r.Probe.Name).ToArray();
         if (game == null && missed.Length == 0)
         {
-            resultAdvice.Text = "Повторная проверка прошла. Менять ALT не требуется.";
+            if (passed != null) passed();
+            await OfferAlternativeAsync();
             return;
         }
         if (!readings.Any(r => r.Passed && (r.Probe.Check & Reachable.MainSites) != 0) &&

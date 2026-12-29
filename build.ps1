@@ -1,4 +1,4 @@
-param([string]$ArchiveName = 'Zapret-Portable-v1.0.3.zip', [switch]$FromDohArchive, [string]$PublicKey, [string]$FeedbackUrl, [string]$FlowsealDirectory)
+param([string]$ArchiveName = 'Zapret-Portable-v1.0.4.zip', [switch]$FromDohArchive, [string]$PublicKey, [string]$FeedbackUrl, [string]$FlowsealDirectory)
 
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot
@@ -30,7 +30,7 @@ function New-PortableLauncher([string]$stage,[string[]]$paths) {
     $files = @('ZapretPortable.exe') + @($paths | ForEach-Object { 'flowseal/' + $_ }) + @($licenses.Keys | ForEach-Object { 'licenses/' + $_ })
     [IO.File]::WriteAllLines($inventory,[string[]]$files)
     $manifest = Join-Path $PSScriptRoot 'launcher.manifest'
-    $sources = 'Program.cs', 'Session.cs', 'Assistant.cs', 'WindowTheme.cs', 'Dashboard.cs', 'Ranking.cs', 'EngineRun.cs', 'AutoPreset.cs', 'GameProfiles.cs', 'ExternalFlowseal.cs',
+    $sources = 'Program.cs', 'Session.cs', 'Usage.cs', 'Assistant.cs', 'WindowTheme.cs', 'Dashboard.cs', 'Ranking.cs', 'EngineRun.cs', 'AutoPreset.cs', 'GameProfiles.cs', 'ExternalFlowseal.cs',
         'PortableWinDivert.cs', 'LogonStartup.cs', 'PresetChoice.cs', 'NetworkDiagnostics.cs', 'PingDiagnostics.cs','Updates.cs','ReleasePackage.cs',
         'PresetAudit.cs', 'NamedProfiles.cs', 'RobloxCdnDns.cs', 'RobloxDnsAlternative.cs', 'DnsNetworkSwitch.cs', 'LocalDoh.cs', 'DnsRecovery.cs', 'DnsProviders.cs' |
         ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'src') $_ }

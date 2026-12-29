@@ -5,7 +5,7 @@ $stage = Join-Path $PSScriptRoot ('offline-' + [Guid]::NewGuid().ToString('N'))
 $shots = Join-Path $app 'screenshots'
 New-Item -ItemType Directory -Force -Path $stage,$shots | Out-Null
 try {
-    $source = foreach ($name in 'Program','Session','Assistant','WindowTheme','Dashboard','Ranking','AutoPreset','GameProfiles','Updates','ReleasePackage','Feedback',
+    $source = foreach ($name in 'Program','Session','Usage','Assistant','WindowTheme','Dashboard','Ranking','AutoPreset','GameProfiles','Updates','ReleasePackage','Feedback',
         'NamedProfiles','NetworkDiagnostics','PresetChoice','PresetAudit','RobloxCdnDns','RobloxDnsAlternative','PingDiagnostics','LocalDoh','DnsProviders') {
         $text = [IO.File]::ReadAllText((Join-Path (Join-Path $app 'src') ($name + '.cs')))
         $text = $text.Replace('Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)', 'AppDomain.CurrentDomain.BaseDirectory')

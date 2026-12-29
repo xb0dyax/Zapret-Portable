@@ -153,7 +153,7 @@ internal sealed partial class MainWindow
         File.WriteAllText(launcher, "old");
         File.WriteAllText(data, "prefs");
         string inventory = ReleasePackage.Launcher + "\nflowseal/bin/fixture.txt";
-        const string version = "1.0.3";
+        const string version = "1.0.4";
         byte[] zip;
         using (var buffer = new MemoryStream())
         {
@@ -170,7 +170,7 @@ internal sealed partial class MainWindow
             byte[] signature = key.SignData(ReleasePackage.SignedMessage(version, zip), "SHA256");
             var package = new ReleasePackage(version, zip, signature, pub, inventory);
             bool failed = false;
-            try { new ReleasePackage("1.0.4", zip, signature, pub, inventory); }
+            try { new ReleasePackage("1.0.5", zip, signature, pub, inventory); }
             catch (System.Security.Cryptography.CryptographicException) { failed = true; }
             Verify(failed, "signature binds release version");
             failed = false;
@@ -216,7 +216,7 @@ internal sealed partial class MainWindow
         ExternalFlowseal.TestState.ActiveServices = new string[0];
         RefreshExternal();
         SetStatus("Остановлен", InitialStatus(), Muted);
-        foreach (int id in new[] { 0, 8, 2, 1, 7, 3, 6, 4, 5, 9, 10, 11, 12, 13 })
+        foreach (int id in new[] { 0, 8, 2, 1, 7, 3, 6, 4, 5, 9, 10 })
         {
             if (navigation.ContainsKey(id)) navigation[id].PerformClick();
             else tabs[id].PerformClick();
@@ -226,6 +226,35 @@ internal sealed partial class MainWindow
             Snapshot(folder, "release-" + id);
             ToggleTheme();
         }
+        guideSearch.Text = "ютуб видео";
+        Verify(questions.Items.Count > 0 && questions.Items.Count < topics.Count, "guide searches Russian aliases and answers");
+        guideSearch.Text = "zzzzzzzz";
+        Verify(questions.Items.Count == 0, "guide empty state");
+        guideSearch.Clear();
+        Verify(questions.Items.Count == topics.Count, "reset guide");
+        long seconds = DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond;
+        Preferences.Save("usage-30", (seconds - 31*86400) + ",6,1,0,0,0\n" +
+            (seconds-8*86400) + ",11,1,0,0,0\n" + (seconds-86400) + ",11,2,604800,0,0\nPRIVATE");
+        var priorUsage = new Usage().Describe();
+        Verify(priorUsage.Contains("ALT11 168ч") && !priorUsage.Contains("ALT6") && !priorUsage.Contains("PRIVATE"),
+            "usage restored, invalid records and entries older than 30 days excluded");
+        Verify(!AutoPreset.Fresh("Полный тест · " + DateTime.Now.AddDays(1).ToString("dd.MM.yyyy HH:mm")) &&
+            !AutoPreset.Fresh("Полный тест · " + DateTime.Now.AddDays(-7).ToString("dd.MM.yyyy HH:mm")) &&
+            AutoPreset.Fresh("Полный тест · " + DateTime.Now.AddDays(-6).ToString("dd.MM.yyyy HH:mm")),
+            "ranking validity window and future date");
+        var folder104 = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlowsealPortable", "history-1.0.7"));
+        string fixture = Path.Combine(folder104.FullName, "fixture.v4.ranking.txt");
+        string stamp = DateTime.Now.AddDays(-8).ToString("dd.MM.yyyy HH:mm");
+        File.WriteAllText(fixture, "general.bat\n\nПолный тест · " + stamp + " · 24 ALT\nDNS приложения · Cloudflare (192.0.2.1)\nИгры: Нет\nРежим · Баланс качества\n" +
+            string.Join("\n", Usage.Names.Take(24).Select((n,i) => "[OK] Прошёл · " + (i+1) + ". " +
+                (i == 0 ? "general.bat" : "general (" + n + ").bat") + "\n    ICMP 128 мс · HTTPS 125 мс · Основные адреса: 7/7")) +
+            "\nПодробности по адресам\nPRIVATE");
+        string archived = FeedbackMetrics();
+        Verify(archived.Contains(stamp) && archived.Contains("ALT11 7/128/125") && archived.Contains("S ALT2 7/128/125") &&
+            archived.Contains("Нет актуальных") && archived.Length < 1700 && !archived.Contains("192.0.2.1") && !archived.Contains("PRIVATE"),
+            "24 archived ALTs included without live checks or raw addresses");
+        Verify(DnsScore(new PingDiagnostics.Sample(6, new long[]{80,80,80,80,80,80})) >
+            DnsScore(new PingDiagnostics.Sample(6, new long[]{90,90,90,90,90,90})), "DoH score rewards lower median at equal jitter");
         Verify(gameSearch == null && block.Items.Count == 2 && !useProfile.Enabled, "games disabled throughout release UI");
         ShowPage(9);
         Verify(!sendFeedback.Enabled, "empty feedback blocked");
@@ -284,8 +313,20 @@ internal sealed partial class MainWindow
         ShowPage(0);
         await ToggleRunAsync();
         Verify(activeChoice != null && modeSummary.Text.Contains(Friendly(activeChoice.Base)) &&
-            activeGames == Reachable.None && readings.Count(r => r.Probe.IsPrimary) == 7 && !fix.Visible,
-            "working ALT is visible with 7 main checks");
+            activeGames == Reachable.None && readings.Count(r => r.Probe.IsPrimary) == 7 && fix.Visible && fix.Enabled,
+            "working ALT and repair visible with 7 main checks");
+        var beforeRepairRun = run;
+        int previousDns = DnsNetworkSwitch.Applied;
+        repairAnswers.Enqueue("Оставить текущий");
+        await HelpAsync(null);
+        Verify(run == beforeRepairRun && DnsNetworkSwitch.Applied == previousDns &&
+            resultAdvice.Text.Contains("другой ALT") && new Usage().Describe().Contains("Исправление · проверки прошли") &&
+            Preferences.Read("events").Contains("системный → системный"), "repair at 7/7 only repeats checks and records outcome");
+        Verify(WindowsLabel(new Version(10,0,26300)) == "Windows 11" && WindowsLabel(new Version(10,0,19045)) == "Windows 10",
+            "desktop Windows version label");
+        Verify(FeedbackMetrics().Contains("ICMP сайтов в этом тесте 128 мс") && usage.Describe().Contains(" с · За 30 дней"),
+            "archived ping tied to current ALT and short duration in seconds");
+        Snapshot(folder, "repair-complete");
         ShowPage(9);
         Verify(!attachMetrics.Checked && attachment == "" && !previewMetrics.Enabled, "feedback metrics default off");
         feedbackPing = new PingDiagnostics.Summary();
@@ -297,6 +338,7 @@ internal sealed partial class MainWindow
         feedbackText.Text = "Проверка";
         attachMetrics.Checked = true;
         var frozen = attachment;
+        Verify(frozen.Contains("ALT11 7/128/125") && frozen.Length < 1750, "room for feedback alongside a full ranking");
         Verify(frozen.Contains("джиттер 3 мс") && frozen.Contains("без ответа 25%") && frozen.Contains("11/12/13") && frozen.Contains("45 мс") && frozen.Contains("7/7") &&
             !frozen.Contains("PRIVATE") && !frozen.Contains("192.0.2.1") && PublicAlt("general (PRIVATE).bat") == "другой",
             "feedback uses numeric pings and fixed fields only");
@@ -331,7 +373,7 @@ internal sealed partial class MainWindow
         Close();
         Verify(!Visible && !exitRequested && run != null, "window close keeps tray session");
         int requests = 0;
-        Preferences.Save("available-version", "1.0.4");
+        Preferences.Save("available-version", "1.0.5");
         Preferences.Save("update-day", "2000-01-01");
         StartUpdateCheck();
         Verify(availableVersion == null && !trayUpdate.Available, "yesterday's offer hidden before refresh");
@@ -344,17 +386,17 @@ internal sealed partial class MainWindow
         await CheckUpdatesAsync(false);
         Verify(requests == 1 && !prematureMarker && retryOnConnection && Preferences.Read("available-version") == "" &&
             Preferences.Read("update-day") == Today && !trayUpdate.Available, "offline clears old offer, allows retry");
-        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.4\"}"); };
+        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.5\"}"); };
         await CheckUpdatesAsync(false);
         await CheckUpdatesAsync(false);
         Verify(!Visible && requests == 2 && !retryOnConnection && trayUpdate.Available && Preferences.Read("notice-day") == Today,
             "one daily update check and one retry with tray action, no window");
         ShowAvailable(null);
         StartUpdateCheck();
-        Verify(availableVersion == "1.0.4" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
-        Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.2\"}", "1.0.3") == null, "ignore older version");
+        Verify(availableVersion == "1.0.5" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
+        Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.2\"}", "1.0.4") == null, "ignore older version");
         OpenWindow();
-        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.4"), "update in opened window");
+        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.5"), "update in opened window");
         Snapshot(folder, "release-update");
         for (int i = 0; i < 2; ++i)
         {
@@ -530,6 +572,12 @@ internal sealed partial class MainWindow
             safeRepairOffered = true;
             return answers.Length - 1;
         }
+        if (answers[0] == "Попробовать другой ALT")
+        {
+            Verify(answers.SequenceEqual(new[] { "Попробовать другой ALT", "Оставить текущий" }) &&
+                note.Contains("7/7"), "success dialog asks before switching");
+            return repairAnswers.Count == 0 ? -1 : Array.IndexOf(answers, repairAnswers.Dequeue());
+        }
         if (repairAnswers.Count == 0) throw new Exception("Unexpected repair dialog: " + note);
         string answer = repairAnswers.Dequeue();
         if (answer == RepairSearch)
@@ -621,7 +669,8 @@ internal sealed partial class MainWindow
         {
             Verify(undoChoice == originalChoice && undoGames == games &&
                 (activeChecks & NetworkDiagnostics.Expected(games)) == NetworkDiagnostics.Expected(games) &&
-                Preferences.Read("events").Split('\n')[0].Contains("пользователь подтвердил работу"),
+                Preferences.Read("events").Split('\n')[0].Contains("Исправление · ALT3 → " + Usage.Short(Usage.Id(activeChoice.Base))) &&
+                Preferences.Read("events").Split('\n')[1].Contains("пользователь подтвердил работу"),
                 "repair accepted and undo available " + scenario);
         }
         else
@@ -639,8 +688,11 @@ internal sealed partial class MainWindow
         string path = Path.Combine(folder, network + (games == Reachable.None ? "" : "-" + (int)games));
         File.WriteAllText(path + ".txt", "general (ALT3).bat\t0\treuse-v2");
         string expected = useRanking ? "general (ALT2).bat" : "general.bat";
-        Action<string, string> progress = (title, message) => { };
+        string firstStep = null;
+        Action<string, string> progress = (title, message) => { if (firstStep == null) firstStep = message; };
         var start = await AutoPreset.PickAsync(directory, presetNames, games, false, progress, () => {}, CancellationToken.None);
+        Verify(firstStep.Contains("Попытка 1") || firstStep.Contains("попытка 1"), "attempt separate from preset name");
+        if (useRanking) Verify(firstStep.StartsWith(expected) && firstStep.Contains("Лидер рейтинга"), "reason and first ranked ALT visible");
         Verify(start.Run != null && start.Choice.Base == expected, "start ranking order " + network + " " + games + " expected " + expected + " actual " + start.Choice.Base);
         start.Run.Dispose();
 
@@ -655,7 +707,7 @@ internal sealed partial class MainWindow
     private async Task CheckRankingScopes(string folder)
     {
         string path = Path.Combine(folder, "scope.v4.ranking.txt");
-        string[] report = { "general (ALT2).bat", "", "Полный тест", AutoPreset.DnsLabel(),
+        string[] report = { "general (ALT2).bat", "", "Полный тест · " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") + " · 4 ALT", AutoPreset.DnsLabel(),
             "Игры: Нет", AutoPreset.RankingRule, "Основные адреса:", "[OK] Прошёл · 1. general (ALT2).bat" };
         File.WriteAllLines(Path.Combine(folder, "old-sites.v3.ranking.txt"), report);
         File.WriteAllText(Path.Combine(folder, "old-sites.v3.stats-DNS-Windows.txt"),
@@ -673,7 +725,12 @@ internal sealed partial class MainWindow
         Verify(rankingInfo.Text.Contains("Старые критерии") && rankingModeNote.Text.Contains("Приоритет пинга"),
             "other mode ranking visible but excluded");
         rankingMode.SelectedIndex = 0;
+        File.WriteAllText(Path.Combine(folder, "scope.v4.stats-DNS-Windows.txt"),
+            "general.bat\t50\t50\t" + DateTime.UtcNow.Ticks);
         await CheckRankingOrder(folder, "scope", Reachable.None, true);
+        File.WriteAllLines(Path.Combine(folder, "expired.v4.ranking.txt"),
+            report.Select(x => x.StartsWith("Полный тест") ? "Полный тест · " + DateTime.Now.AddDays(-8).ToString("dd.MM.yyyy HH:mm") : x));
+        await CheckRankingOrder(folder, "expired", Reachable.None, false);
         await CheckRankingOrder(folder, "scope-other", Reachable.None, false);
         LoadRanking();
         Verify(rankingInfo.Text.Contains("Другая сеть") && rankText.Contains("general (ALT2).bat"),
@@ -994,10 +1051,10 @@ internal sealed partial class MainWindow
             detail.Text.Contains("Сетевой шлюз не найден"), "no gateway skips repair and keeps the same ALT running");
         AutoPreset.TestNetwork = connectedNetwork;
 
-        controlTimeoutStart = EngineRun.Starts + presetNames.Length + 1;
+        controlTimeoutStart = EngineRun.Starts + presetNames.Length + 3;
         await ToggleRunAsync(true);
         controlTimeoutStart = null;
-        Verify(EngineRun.Starts == presetNames.Length + 2, "explicit full comparison rechecks the winner");
+        Verify(EngineRun.Starts == presetNames.Length + 4, "two complete finalists rechecked before winner");
         Verify(run != null && (activeChecks & Reachable.MainSites) == Reachable.MainSites &&
             readings.Any(r => r.Probe.Check == Reachable.Control && !r.Passed && r.Detail.Contains("тайм-аут")),
             "example.com timeout on winner recheck stays in details and does not reject the ALT");
@@ -1005,7 +1062,7 @@ internal sealed partial class MainWindow
         string support = SupportReport();
         await Task.Delay(130);
         Verify(support.Contains("Основные проверки · 7 из 7") && support.Contains("Разных базовых ALT · 4") &&
-            support.Contains("Попыток запуска · 5") && support.Contains("Google · 2 из 2") &&
+            support.Contains("Попыток запуска · 7") && support.Contains("Google · 2 из 2") &&
             support.IndexOf("Дополнительные проверки") > 0 &&
             support.IndexOf("example.com") > support.IndexOf("Дополнительные проверки") &&
             support.Contains("тайм-аут") && support == SupportReport() && probeRounds == roundsBeforeReport &&
@@ -1040,6 +1097,14 @@ internal sealed partial class MainWindow
         Verify(rankRows.Count == 4 && rankRows[0].Details.Contains("YouTube") && rankRows[2].Grade == 2 &&
             rankRows[3].Grade == 3, "rank details and grades");
         Verify(rankRows[0].Name == "general (ALT2).bat" && rankRows[0].Summary.Contains("65 мс") && activeChoice.Base == rankRows[0].Name, "faster working ALT wins over slower and broken");
+        var firstMode = AutoPreset.DescribeRanking(Reachable.Games);
+        int beforeMode = EngineRun.Starts;
+        rankingMode.SelectedIndex = 1;
+        string secondMode = AutoPreset.DescribeRanking(Reachable.Games);
+        Verify(secondMode.Contains("Режим · Приоритет пинга") && secondMode.Contains("ответов 8/8") &&
+            RankingRow.Parse(secondMode).Count == 4 && beforeMode == EngineRun.Starts, "two offline ranking views and pooled samples");
+        rankingMode.SelectedIndex = 0;
+        Verify(AutoPreset.DescribeRanking(Reachable.Games) == firstMode, "restore original view");
         Snapshot(folder, "ranking");
         Verify(RankingRow.Parse("[FAIL] Не прошёл · general.bat · запуск движка не подтвердился.")[0].Grade == 3 &&
             RankingRow.Parse("Полный тест без меток").Count == 0, "engine failure and legacy format");
@@ -1336,7 +1401,7 @@ internal sealed partial class MainWindow
         ChangeGames();
         int cleanStarts = EngineRun.Starts;
         await ToggleRunAsync(true);
-        Verify(run != null && activeGames == Reachable.None && EngineRun.Starts == cleanStarts + presetNames.Length + 1,
+        Verify(run != null && activeGames == Reachable.None && EngineRun.Starts == cleanStarts + presetNames.Length + 3,
             "explicit full test without games compares every ALT");
         string winner = activeChoice.Base;
         string noGamesRanking = AutoPreset.DescribeRanking(Reachable.None);
@@ -1479,7 +1544,7 @@ internal sealed partial class MainWindow
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".txt"),
                 "general.bat\t0\treuse-v2");
             string previousRanking = Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".v4.ranking.txt");
-            File.WriteAllLines(previousRanking, new[] { "general (ALT2).bat", "general (ALT4).bat", "", "Полный тест", AutoPreset.DnsLabel(), AutoPreset.RankingRule });
+            File.WriteAllLines(previousRanking, new[] { "general.bat", "general (ALT2).bat", "general (ALT4).bat", "", "Полный тест · " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") + " · 4 ALT", AutoPreset.DnsLabel(), AutoPreset.RankingRule });
             var attempts = new System.Collections.Generic.List<string>();
             EngineRun.OnStart = attempts.Add;
             consentStarts = EngineRun.Starts;
@@ -1685,7 +1750,7 @@ internal sealed partial class MainWindow
         int stoppedStarts = EngineRun.Starts;
         await ToggleRunAsync(true);
         Verify(run == null && !driverCleanupNeeded && ManualPreset == presetNames[1] &&
-            EngineRun.Starts == stoppedStarts + presetNames.Length, "ranking while stopped keeps manual selection and stays stopped");
+            EngineRun.Starts == stoppedStarts + presetNames.Length + 2, "ranking while stopped keeps manual selection and stays stopped");
         await ToggleRunAsync();
         Poll();
         Verify(manualProbe != null, "manual checks pending");
@@ -1696,6 +1761,16 @@ internal sealed partial class MainWindow
         Poll();
         for (int i = 0; i < 30 && activeChoice == null; i++) await Task.Delay(25);
         Verify(activeChoice != null && activeChoice.Base == presetNames[1], "manual launch");
+        foreach (var response in new[] { RepairRestore, "close", RepairNext, RepairAccept })
+        {
+            repairAnswers.Enqueue("Попробовать другой ALT");
+            repairAnswers.Enqueue(response);
+            await HelpAsync(null);
+            var expectedAlt = response == RepairAccept ? presetNames[0] : presetNames[1];
+            Verify(repairAnswers.Count == 0 && run != null && activeChoice.Base == expectedAlt && ManualPreset == expectedAlt,
+                "7/7 manual saved and active choice after " + response);
+        }
+        await ChangePresetAsync(presetNames[1]);
         int manualStarts = EngineRun.Starts;
         await ChangePresetAsync(presetNames[2]);
         Verify(activeChoice.Base == presetNames[2] && EngineRun.Starts == manualStarts + 1 &&
@@ -1709,7 +1784,7 @@ internal sealed partial class MainWindow
         Verify(fullTestLink.Enabled && fullTestLink.Text == "Сравнить ALT", "manual ranking available");
         int beforeCompare = EngineRun.Starts;
         await ToggleRunAsync(true);
-        Verify(EngineRun.Starts == beforeCompare + presetNames.Length + 1 &&
+        Verify(EngineRun.Starts == beforeCompare + presetNames.Length + 3 &&
             activeChoice != null && activeChoice.Base == presetNames[3] && ManualPreset == presetNames[3] &&
             activeChecks == Reachable.None && AutoPreset.DescribeRanking(Reachable.None).Contains("Полный тест"),
             "manual ranking restores even a 0/7 ALT without starting the winner");

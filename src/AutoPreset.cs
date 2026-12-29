@@ -96,7 +96,7 @@ internal static class AutoPreset
         bool logon, Action<string, string> progress, Action engineStarting, CancellationToken token,
         Reachable protectedChecks = Reachable.None, Action<PresetResult> measured = null, PresetAudit audit = null,
         bool full = false, Action<int, int> step = null,
-        Func<NetworkReport, string, Task<DnsVerification>> offerDns = null, Action resetMeasured = null, bool rankOnly = false)
+        Func<NetworkReport, string, Task<DnsVerification>> offerDns = null, Action resetMeasured = null, bool rankOnly = false, string incumbent = null)
     {
         if (rankOnly)
         {
@@ -112,7 +112,8 @@ internal static class AutoPreset
         bool hasRoblox = (games & Reachable.Roblox) != 0;
         PresetChoice previous = full ? null : FindPreviousWinner(network, games, presets);
         if (logon && previous == null) return null;
-        string[] ordered = StartOrder(history, games, presets, !logon && !full, ref previous);
+        bool fromRanking;
+        string[] ordered = StartOrder(history, games, presets, !logon && !full, ref previous, out fromRanking);
 
         // Apex and PUBG use the same domain exclusions in every preset. Their checks
         // protect previously confirmed accessibility without requiring every ALT.
@@ -146,8 +147,8 @@ internal static class AutoPreset
         {
             string preset = ordered[index];
             progress(full ? "Полный тест ALT" : "Ищем рабочий ALT",
-                string.Format("{0} из {1} · {2}\n{3}", index + 1, ordered.Length, preset,
-                    full ? "Проверяем доступность и задержку." : "Проверяем все основные адреса."));
+                preset + "\n" + (full ? "Проверка " : index == 0 && fromRanking ? "Лидер рейтинга · попытка " : "Попытка ") +
+                    (index + 1) + " из " + ordered.Length);
             if (step != null) step(index + 1, ordered.Length);
             var choice = index == 0 && previous != null ? previous : new PresetChoice(preset);
             string script = choice.Donor == null ? null : choice.Compose(directory);
@@ -163,7 +164,7 @@ internal static class AutoPreset
             {
                 dnsChanged = false;
                 previous = full ? null : FindPreviousWinner(network, games, presets);
-                ordered = StartOrder(history, games, presets, !full, ref previous);
+                ordered = StartOrder(history, games, presets, !full, ref previous, out fromRanking);
                 if (index == 0)
                 {
                     // The first candidate was already verified with the new DNS.
@@ -178,14 +179,39 @@ internal static class AutoPreset
             }
         }
 
-        if (full && statsMode != null)
+        // Recheck the three best complete candidates only in an explicit full test.
+        // Combine ICMP samples across rounds. Availability must hold in both.
+        if (full)
+        {
             foreach (var item in observed)
             {
-                var stats = past.FirstOrDefault(s => s.Name == item.Choice.Base);
-                if (stats == null || item.Choice.Donor != null) continue;
-                item.HistoryAttempts = stats.Attempts;
-                item.HistorySuccesses = stats.Successes;
+                var old = past.FirstOrDefault(x => x.Name == item.Choice.Base);
+                if (old != null) { item.HistoryAttempts = old.Attempts; item.HistorySuccesses = old.Successes; }
             }
+            var finalists = Rank(observed, expected).Where(x => (x.Checks & expected) == expected &&
+                x.Choice.Donor == null).Take(3).ToArray();
+            foreach (var first in finalists)
+            {
+                progress("Проверяем лидеров", first.Preset + " · повторный замер");
+                PresetResult again = null;
+                await TryPresetAsync(directory, first.Choice, games, network, checks => true, checks => false,
+                    engineStarting, token, probeGames: probeGames, measured: x => again = x, audit: audit, measurePing: true);
+                token.ThrowIfCancellationRequested();
+                CheckNetwork(network);
+                if (again == null) { observed.Remove(first); continue; }
+                var r = again.Report;
+                r.DiscordPing = PingDiagnostics.Sample.Merge(first.Report.DiscordPing, r.DiscordPing);
+                r.YouTubePing = PingDiagnostics.Sample.Merge(first.Report.YouTubePing, r.YouTubePing);
+                r.ServicePing = r.DiscordPing == null || r.YouTubePing == null ? null :
+                    (r.DiscordPing.Median + r.YouTubePing.Median) / 2;
+                r.DohTime = PingDiagnostics.Sample.Merge(first.Report.DohTime, r.DohTime);
+                observed[observed.IndexOf(first)] = new PresetResult(null, first.Choice,
+                    first.Checks & again.Checks, report: r) {
+                        HistoryAttempts = first.HistoryAttempts, HistorySuccesses = first.HistorySuccesses
+                    };
+            }
+        }
+
         PresetResult[] orderedResults = Rank(observed, expected);
         // A cancelled recheck of the winner must also leave the previous ranking intact.
         Action publishRanking = delegate
@@ -250,6 +276,12 @@ internal static class AutoPreset
             }
         }
 
+        if (full && !PrioritizePing && incumbent != null && ranked[0].QualityScore.HasValue)
+        {
+            var current = ranked.FirstOrDefault(x => x.Choice.Base == incumbent && x.Choice.Donor == null &&
+                (x.Checks & expected) == expected && x.QualityScore >= ranked[0].QualityScore - 0.5m);
+            if (current != null) ranked = new[] { current }.Concat(ranked).Distinct().ToArray();
+        }
         foreach (PresetResult candidate in ranked)
         {
             progress("Автоподбор", "Перепроверяем результат · " + candidate.Preset);
@@ -443,10 +475,11 @@ internal static class AutoPreset
         bool history = group.All(x => x.HistoryAttempts >= 3);
         Func<PresetResult, decimal[]> keys = x => new decimal[] {
             comparePing ? x.Report.ServicePing.Value : 0,
-            samples ? -(x.Report.DiscordPing.Received + x.Report.YouTubePing.Received) : 0,
+            samples ? -(decimal)(x.Report.DiscordPing.Received + x.Report.YouTubePing.Received) /
+                (x.Report.DiscordPing.Sent + x.Report.YouTubePing.Sent) : 0,
             samples ? (x.Report.DiscordPing.Jitter.Value + x.Report.YouTubePing.Jitter.Value) : 0,
             x.Report.MedianHttps(expected),
-            doh ? -x.Report.DohTime.Received : 0,
+            doh ? -(decimal)x.Report.DohTime.Received / x.Report.DohTime.Sent : 0,
             doh ? x.Report.DohTime.Median.Value : 0,
             history ? -(decimal)x.HistorySuccesses / x.HistoryAttempts : 0
         };
@@ -536,11 +569,16 @@ internal static class AutoPreset
 
     internal static PresetResult[] Rank(IEnumerable<PresetResult> candidates, Reachable expected)
     {
+        return Rank(candidates, expected, PrioritizePing);
+    }
+
+    private static PresetResult[] Rank(IEnumerable<PresetResult> candidates, Reachable expected, bool ping)
+    {
         var ranked = candidates.GroupBy(item => Score(item.Checks & expected))
             .OrderByDescending(group => group.Key)
             .SelectMany(group =>
             {
-                return PrioritizePing ? RankByPing(group.ToArray(), expected) : RankQuality(group.ToArray(), expected);
+                return ping ? RankByPing(group.ToArray(), expected) : RankQuality(group.ToArray(), expected);
             }).ToArray();
         if (ranked.Length > 0)
             foreach (var item in ranked)
@@ -900,18 +938,46 @@ internal static class AutoPreset
         PrioritizePing = ping;
         return true;
     }
-    internal static string RankingMode { get { return PrioritizePing ? "Приоритет пинга" : "Баланс качества"; } }
+    private static string ModeName(bool ping) { return ping ? "Приоритет пинга" : "Баланс качества"; }
+    internal static string RankingMode { get { return ModeName(PrioritizePing); } }
     internal static string RankingRule
     {
-        get { return PrioritizePing ? "Далее по порядку — пинг, пропуски ICMP, джиттер, HTTPS, DoH и история." :
-            "Качество ALT · допуск 5 мс · веса 35/25/15/15/5/5."; }
+        get { return Rule(PrioritizePing); }
+    }
+
+    private static string Rule(bool ping)
+    {
+        return ping ? "Далее по порядку — пинг, пропуски ICMP, джиттер, HTTPS, DoH и история." :
+            "Качество ALT · допуск 5 мс · веса 35/25/15/15/5/5.";
+    }
+
+    private const string OtherMode = "=== ALT v5 ===";
+
+    internal static bool Fresh(string header)
+    {
+        DateTime time;
+        var parts = header.Split('·');
+        if (parts.Length < 2 || !DateTime.TryParseExact(parts[1].Trim(), "dd.MM.yyyy HH:mm",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out time))
+            return false;
+        var age = DateTime.UtcNow - time.ToUniversalTime();
+        return age >= TimeSpan.Zero && age < TimeSpan.FromDays(7);
+    }
+
+    private static string[] RankingLines(string path)
+    {
+        var all = ReadHistory(path);
+        int at = Array.IndexOf(all, OtherMode);
+        if (at < 0) return all;
+        var first = all.Take(at).ToArray();
+        return first.Any(x => x.Contains(RankingRule)) ? first : all.Skip(at + 1).ToArray();
     }
 
     private static string[] RankingOrder(string history)
     {
-        var lines = ReadHistory(RankingPath(history));
+        var lines = RankingLines(RankingPath(history));
         int separator = Array.IndexOf(lines, "");
-        if (separator <= 0) return new string[0];
+        if (separator <= 0 || lines.Length <= separator + 1 || !Fresh(lines[separator + 1])) return new string[0];
 
         bool confirmed;
         string dns = DnsLabel(out confirmed);
@@ -920,20 +986,30 @@ internal static class AutoPreset
     }
 
     private static string[] StartOrder(string history, Reachable games, string[] presets,
-        bool useStatistics, ref PresetChoice previous)
+        bool useStatistics, ref PresetChoice previous, out bool fromRanking)
     {
+        fromRanking = false;
         string[] entries = ReadHistory(history);
         // Only a live configuration supplies protected checks. History can be stale on a new connection.
-        string[] ordered = entries.Take(1).Select(PresetName).Concat(RankingOrder(history))
+        var ranking = RankingOrder(history);
+        string[] ordered = entries.Take(1).Select(PresetName).Concat(ranking)
             .Concat(entries.Select(PresetName)).Where(presets.Contains).Concat(presets).Distinct().ToArray();
         if (previous != null)
             ordered = new[] { previous.Base }.Concat(ordered).Distinct().ToArray();
 
         if (!useStatistics) return ordered;
         string mode;
+        var leader = ranking.Length != 0 && presets.Contains(ranking[0]) ? ranking[0] : null;
         var reliable = ReadStats(ReadHistory(StatsPath(history, out mode)), presets).Where(s => s.Successes > 0)
             .OrderByDescending(s => s.Successes / (s.Attempts + 1.0))
             .ThenByDescending(s => s.LastSuccess).ToArray();
+        if (leader != null)
+        {
+            fromRanking = true;
+            previous = null;
+            Preferences.Record("Первым · " + leader + " · рейтинг за последние 7 дней");
+            return new[] { leader }.Concat(reliable.Select(s => s.Name)).Concat(ordered).Distinct().ToArray();
+        }
         if (reliable.Length != 0)
         {
             var first = reliable[0];
@@ -958,7 +1034,7 @@ internal static class AutoPreset
         for (int i = 0; i < order.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            progress("Ищем рабочий ALT", (i+1) + " из " + order.Length + " · " + order[i]);
+            progress("Ищем рабочий ALT", order[i] + "\nПопытка " + (i+1) + " из " + order.Length);
             var candidate = await TryPresetAsync(directory, new PresetChoice(order[i]), games, network,
                 checks => (checks & expected) == expected, checks => true, starting, token, audit: audit);
             skipped.Add(order[i]);
@@ -1007,9 +1083,28 @@ internal static class AutoPreset
         return "";
     }
 
+    internal static string LastTest()
+    {
+        try
+        {
+            string folder = Path.GetDirectoryName(HistoryPath("local", Reachable.None));
+            if (!Directory.Exists(folder)) return "";
+            foreach (var file in new DirectoryInfo(folder).GetFiles("*" + RankingSuffix)
+                .Where(f => f.Length <= 1024*1024).OrderByDescending(f => f.LastWriteTimeUtc))
+            {
+                string report = string.Join("\n", ReadHistory(file.FullName).TakeWhile(x => x != OtherMode)
+                    .SkipWhile(x => x != "").Skip(1));
+                if (report.StartsWith("Полный тест · ")) return report;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return "";
+    }
+
     private static string ReadRankingReport(string path)
     {
-        return string.Join("\n", ReadHistory(path).SkipWhile(line => line.Length != 0).Skip(1));
+        return string.Join("\n", RankingLines(path).SkipWhile(line => line.Length != 0).Skip(1));
     }
 
     internal static string DnsLabel()
@@ -1045,13 +1140,47 @@ internal static class AutoPreset
 
     private static bool SaveRanking(string history, Reachable games, string[] presets, PresetResult[] results)
     {
+        var path = RankingPath(history);
+        var prior = ReadRankingReport(path);
+        var stamp = DateTime.Now;
+        string dns = DnsLabel();
+        bool mode = PrioritizePing;
+        var first = FormatRanking(games, presets, results, prior, mode, stamp, dns).ToArray();
+        // Both views use identical measurements and pre-test statistics. No settings change.
+        var copies = results.Select(x => new PresetResult(null, x.Choice, x.Checks, report: x.Report) {
+            HistoryAttempts = x.HistoryAttempts, HistorySuccesses = x.HistorySuccesses
+        });
+        var alternate = Rank(copies, NetworkDiagnostics.Expected(games), !mode);
+        var second = FormatRanking(games, presets, alternate, prior, !mode, stamp, dns).ToArray();
+        if (path != null && WriteReport(path, first.Concat(new[] { OtherMode }).Concat(second)))
+        {
+            failedRankings.Remove(path);
+            return true;
+        }
+        failedRankings.Add(path);
+        return false;
+    }
+
+    private static string Change(string details, string site, PingDiagnostics.Sample now)
+    {
+        if (now == null || !now.Median.HasValue) return "";
+        string line = details.Split('\n').FirstOrDefault(x => x.StartsWith(site + " · "));
+        if (line == null) return "";
+        var m = System.Text.RegularExpressions.Regex.Match(line, @"медиана (\d{1,6}) мс");
+        int old;
+        if (!int.TryParse(m.Groups[1].Value, out old)) return "";
+        return site + " к прошлому тесту · " + (now.Median.Value - old).ToString("+0;-0;0") + " мс\n";
+    }
+
+    private static IEnumerable<string> FormatRanking(Reachable games, string[] presets, PresetResult[] results, string prior, bool mode, DateTime stamp, string dnsLabel)
+    {
         string[] names = results.Select(result => result.Choice.Base).ToArray();
         var report = new List<string>
         {
-            "Полный тест · " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") + " · " + presets.Length + " ALT",
-            DnsLabel(),
+            "Полный тест · " + stamp.ToString("dd.MM.yyyy HH:mm") + " · " + presets.Length + " ALT",
+            dnsLabel,
             "Игры: " + GameProfiles.Names(games),
-            "Режим · " + RankingMode + "\nСначала сравниваем число доступных основных и игровых адресов. " + RankingRule + " Пинг — среднее медиан ICMP i.ytimg.com и discord.com. Если у кого-то в группе нет замера, пропускаем соответствующую метрику для группы. Эта оценка не измеряет задержку голосового канала Discord или матча.",
+            "Режим · " + ModeName(mode) + "\nСначала сравниваем число доступных основных и игровых адресов. " + Rule(mode) + " Пинг — среднее медиан ICMP i.ytimg.com и discord.com. Если у кого-то в группе нет замера, пропускаем соответствующую метрику для группы. Эта оценка не измеряет задержку голосового канала Discord или матча.",
             ""
         };
         Reachable expected = NetworkDiagnostics.Expected(games);
@@ -1081,18 +1210,17 @@ internal static class AutoPreset
         foreach (string preset in presets.Except(names))
             report.Add("[FAIL] Не прошёл · " + preset + " · запуск движка не подтвердился.");
         report.Add("\nПодробности по адресам");
+        var old = prior.Split('\n').Contains(report[1]) ? RankingRow.Parse(prior) : new List<RankingRow>();
         foreach (PresetResult result in results)
-            report.Add(result.Preset + "\n" + result.Reason + "\n" + result.Report.Quality() +
+        {
+            var previous = old.FirstOrDefault(x => x.Name == result.Preset);
+            string delta = previous == null ? "" : Change(previous.Details, "Discord (сайт)", result.Report.DiscordPing) +
+                Change(previous.Details, "YouTube (миниатюры)", result.Report.YouTubePing);
+            report.Add(result.Preset + "\n" + result.Reason + "\n" + result.Report.Quality() + delta +
                 (result.HistoryAttempts == 0 ? "" : "История до теста · успехов " + result.HistorySuccesses + "/" + result.HistoryAttempts + "\n") +
                 result.Report.DescribeReadings(true) + "\n");
-        string path = RankingPath(history);
-        if (WriteReport(path, names.Concat(new[] { "" }).Concat(report)))
-        {
-            failedRankings.Remove(path);
-            return true;
         }
-        failedRankings.Add(path);
-        return false;
+        return names.Concat(new[] { "" }).Concat(report);
     }
 
     private static bool SaveHistory(string path, PresetResult result, Reachable games, bool reused)

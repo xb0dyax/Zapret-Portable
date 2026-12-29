@@ -31,7 +31,65 @@ internal sealed partial class MainWindow
     }
 
     // Only controlled labels and numeric values. Never include report text, paths or profile names.
+    private static string Numeric(string line, string expression)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(line ?? "", expression);
+        return match.Success ? match.Groups[1].Value : "-";
+    }
+
+    private static string LastTestSummary(string report, string active)
+    {
+        var header = report.Split('\n');
+        if (header.Length < 4) return "Полный тест не найден.";
+        DateTime date;
+        var fields = header[0].Split('·');
+        if (fields.Length < 2 || !DateTime.TryParseExact(fields[1].Trim(), "dd.MM.yyyy HH:mm",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out date))
+            return "Дата полного теста неизвестна.";
+        string games = header[2] == "Игры: Нет" ? "без игр" : "игры или старый отчёт";
+        string provider = new[] { "Cloudflare", "Google", "Quad9", "без изменения" }.FirstOrDefault(p => header[1].Contains(p));
+        string method = header[3] == "Режим · Баланс качества" ? "баланс" :
+            header[3] == "Режим · Приоритет пинга" ? "пинг" : "прежний";
+        var rows = RankingRow.Parse(report).Take(24).ToArray();
+        if (rows.Length == 0) return "Нет строк полного теста.";
+        string[] grades = { "-", "OK", "част", "сбой", "DNS", "?" };
+        var selected = rows.FirstOrDefault(x => x.Name == active);
+        string previous = selected == null ? "-" : Numeric(selected.Summary, @"ICMP ([0-9]{1,6}) мс");
+        string known = previous == "-" ? "" : "\n" + PublicAlt(active) + " · ICMP сайтов в этом тесте " + previous + " мс";
+        return "Последний тест " + date.ToString("dd.MM.yyyy HH:mm") + " · " + method + " · DNS " + (provider ?? "?") + " · " + games + known +
+            "\nПо местам · пройдено из 7/ICMP/HTTPS (мс) · F = FAKE TLS AUTO, S = SIMPLE FAKE\n" +
+            string.Join(" · ", rows.Select(row => {
+                string name = Usage.Short(Usage.Id(row.Name));
+                string ok = Numeric(row.Summary, @"Основные адреса: ([0-9]{1,2})/");
+                return name + " " + (ok == "-" ? grades[row.Grade] : ok) + "/" +
+                    Numeric(row.Summary, @"ICMP ([0-9]{1,6}) мс") + "/" + Numeric(row.Summary, @"HTTPS ([0-9]{1,6}) мс");
+            }));
+    }
+
+    private static string WindowsLabel(Version version)
+    {
+        if (version.Major == 10 && version.Minor == 0) return version.Build >= 22000 ? "Windows 11" : "Windows 10";
+        return "Windows " + version.Major + "." + version.Minor;
+    }
+
     private string FeedbackMetrics()
+    {
+        var version = Environment.OSVersion.Version;
+        string current = CurrentMetrics();
+        string history = usage.Describe();
+        string last = LastTestSummary(AutoPreset.LastTest(), run != null && activeChoice != null &&
+            activeChoice.Donor == null ? activeChoice.Base : null);
+        string prefix = WindowsLabel(version) + " сборка " + version.Build +
+            " · снимок " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") + "\n";
+        // Keep all 24 positions, even when a long diagnostic would crowd out the message.
+        string snapshot = prefix + current + "\n" + history + "\n" + last;
+        if (snapshot.Length <= 1700) return snapshot;
+        string core = string.Join("\n", current.Split('\n').Where(x => x.StartsWith("ALT · ") ||
+            x.Contains(" · HTTPS · ") || x.StartsWith("Нет актуальных")));
+        return prefix + core + "\n" + history + "\n" + last + "\nСокращены детали измерений.";
+    }
+
+    private string CurrentMetrics()
     {
         var lines = new System.Collections.Generic.List<string>();
         string mode = configuredSelection is NamedProfile ? "профиль" : ManualPreset != null ? "вручную" : "авто";
@@ -41,7 +99,7 @@ internal sealed partial class MainWindow
             dnsOverride.Provider == "Cloudflare" ? "DoH Cloudflare" : dnsOverride.Provider == "Quad9" ? "DoH Quad9" :
             dnsOverride.Provider == "Google Public DNS" ? "DoH Google" : "DoH";
         lines.Add("ALT · " + current + " · " + mode + " / DNS · " + dns);
-        if (dnsBenchmark != null) lines.Add("Последнее сравнение DoH\n" + dnsBenchmark);
+        if (dnsBenchmark != null) lines.Add("Сравнение DoH " + benchmarkAt.ToString("dd.MM HH:mm") + "\n" + dnsBenchmark);
         var main = readings.Where(r => (r.Probe.Check & Reachable.MainSites) != 0).ToArray();
         if (main.Length == 0 || networkPending || selection != null || changingDns || checkedDnsMode == null ||
             checkedDnsMode != CurrentDnsMode || stopping || switchingConfiguration)
@@ -50,7 +108,7 @@ internal sealed partial class MainWindow
             return string.Join("\n", lines);
         }
         var times = main.Where(r => r.Passed).SelectMany(r => r.Times).OrderBy(ms => ms).ToArray();
-        lines.Add("HTTPS · " + main.Count(r => r.Passed) + "/" + main.Length +
+        lines.Add(measuredAt.ToString("dd.MM HH:mm") + " · HTTPS · " + main.Count(r => r.Passed) + "/" + main.Length +
             (times.Length == 0 ? "" : " · медиана " + (times[(times.Length-1)/2] + times[times.Length/2])/2 + " мс") +
             " · ошибок DNS " + main.Count(r => r.Dns));
         string[] labels = { "Discord", "YouTube", "Google", "Cloudflare" };
@@ -58,16 +116,16 @@ internal sealed partial class MainWindow
         lines.Add(string.Join(" · ", groups.Select((mask, i) => labels[i] + " " +
             main.Count(r => r.Passed && (r.Probe.Check & mask) != 0) + "/" + main.Count(r => (r.Probe.Check & mask) != 0))));
         string ping = feedbackPing == null ? null : feedbackPing.Describe();
-        if (ping != null) lines.Add(ping);
+        if (ping != null) lines.Add(pingAt.ToString("dd.MM HH:mm") + " · " + ping);
         long value;
         if (activeChoice != null && activeChoice.Donor == null && presetAudit != null &&
             presetAudit.RankingPings.TryGetValue(activeChoice.Base, out value))
         {
-            lines.Add("ICMP сайтов в последнем рейтинге · " + value + " мс");
+            lines.Add("ICMP сайтов в рейтинге сеанса · " + value + " мс");
             string quality;
             if (presetAudit.RankingQuality.TryGetValue(activeChoice.Base, out quality)) lines.Add(quality.Trim());
         }
-        else if (ping == null) lines.Add("Пинг не измерен. Доступен после проверки сети.");
+        else if (ping == null) lines.Add("Отдельный замер пинга в диагностике не выполнялся.");
         return string.Join("\n", lines);
     }
 
@@ -163,7 +221,7 @@ internal sealed partial class MainWindow
         previewMetrics = ButtonAt(card, "Посмотреть сводку", 512, 439, 218, 40,
             delegate { ShowText("Сводка для отправки", attachment.Trim()); }, "link");
         previewMetrics.Enabled = false;
-        Caption(card, "Через Cloudflare отправятся тема, версия, текст и указанный контакт. Сводка добавится только с вашего согласия. В ней нет IP, путей и журналов.", 22, 489, 708, 70, 10.5f);
+        Caption(card, "Через Cloudflare отправятся тема, версия, текст и указанный контакт. Сводка по желанию включает статистику за 30 дней и последний тест. Проверьте её перед отправкой.", 22, 489, 708, 70, 10.5f);
         var divider = Put(card, new Panel(), 24, 570, 706, 1);
         divider.Tag = "divider";
         feedbackResult = Caption(card, FeedbackUrl == null ? "В тестовой копии отправка пока недоступна." : "",

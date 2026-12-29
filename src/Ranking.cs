@@ -53,6 +53,7 @@ internal sealed partial class MainWindow
     private readonly FlowButton[] filters = new FlowButton[RankingRow.Labels.Length];
     private List<RankingRow> rankRows;
     private string rankText;
+    private bool canRecommend;
 
     private void BuildRanking()
     {
@@ -114,6 +115,7 @@ internal sealed partial class MainWindow
         {
             string source;
             PresentRanking(AutoPreset.DescribeRanking(games, out source), games);
+            if (source != null) canRecommend = false;
             if (source != null)
                 rankingInfo.Text = source + " · предыдущий отчёт\n" +
                     string.Join("\n", rankingInfo.Text.Split('\n').Skip(1));
@@ -146,6 +148,9 @@ internal sealed partial class MainWindow
         else
             rankingInfo.Text = (content.Contains("Основные адреса:") ? (content.Contains(AutoPreset.RankingRule) ? lines[0] : "Старые критерии · повторите тест") :
                 "Рейтинг по старому списку адресов · повторите тест.") + "\n" + gamesLabel + "\n" + mode;
+        bool fresh = AutoPreset.Fresh(lines[0]);
+        canRecommend = fresh && content.Contains(AutoPreset.RankingRule) && dns == AutoPreset.DnsLabel();
+        if (!fresh && content.Length > 0) rankingModeNote.Text = "Архивный отчёт · для автоподбора нужен тест за последние 7 дней.";
         rankingRaw.Enabled = content.Length != 0;
         FilterRanking(0);
     }
@@ -188,7 +193,10 @@ internal sealed partial class MainWindow
         var small = Face(10);
         {
             Art.Text(g, (rankRows.IndexOf(row)+1).ToString("00"), name, new Rectangle(u, r.Y, u*4, r.Height), theme.Muted, true);
-            Art.Text(g, row.Name, name, new Rectangle(6*u, r.Y+u, r.Width-25*u, 25*u/10), theme.Ink);
+            bool active = run != null && activeChoice != null && activeChoice.Donor == null && activeChoice.Base == row.Name;
+            bool leader = canRecommend && row.Grade == 1 && row == rankRows[0];
+            string marker = (active ? "   · Активен" : "") + (leader ? "   · Рекомендуется" : "");
+            Art.Text(g, row.Name + marker, name, new Rectangle(6*u, r.Y+u, r.Width-25*u, 25*u/10), theme.Ink);
             Art.Text(g, row.Summary, small, new Rectangle(6*u, r.Y+36*u/10, r.Width-7*u, 3*u), theme.Muted);
             var pill = new Rectangle(r.Right-16*u, r.Y+u, 14*u, 27*u/10);
             Color tint = row.Grade == 2 ? Color.Gold : color;

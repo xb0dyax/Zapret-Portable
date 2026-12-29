@@ -138,6 +138,8 @@ internal sealed partial class MainWindow : Form
     private readonly System.Windows.Forms.Timer dnsSafety = new System.Windows.Forms.Timer { Interval = 2000 };
     private bool changingDns;
     private EngineRun run;
+    private readonly Usage usage = new Usage();
+    private DateTime benchmarkAt, pingAt;
     private DateTime startedAt;
     private bool stopping;
     private bool driverCleanupNeeded;
@@ -218,6 +220,10 @@ internal sealed partial class MainWindow : Form
         monitor = new System.Windows.Forms.Timer { Interval = 400 };
         networkDelay.Tick += async delegate { await CheckNetworkChangeAsync(); };
         monitor.Tick += delegate { Poll(); };
+        var usageTimer = new System.Windows.Forms.Timer { Interval = 900000 };
+        usageTimer.Tick += delegate { usage.Tick(); };
+        Disposed += delegate { usageTimer.Dispose(); };
+        usageTimer.Start();
 
         presetNames = Directory.Exists(directory)
             ? Directory.GetFiles(directory, "general*.bat").Select(Path.GetFileName)
@@ -853,7 +859,8 @@ internal sealed partial class MainWindow : Form
     }
 
     private async Task SwitchConfigurationAsync(object next, Reachable games, bool onlyGamesChanged = false,
-        ISet<string> repair = null, PresetChoice restore = null, bool full = false, bool fromBackup = false)
+        ISet<string> repair = null, PresetChoice restore = null, bool full = false, bool fromBackup = false,
+        Action<PresetResult> previewRepair = null)
     {
         if (activeChoice == null || diagnosing != null || changingDns || switchingConfiguration || stopping || selection != null)
             return;
@@ -925,6 +932,7 @@ internal sealed partial class MainWindow : Form
                             engineStarting, cancellation.Token, required, required == Reachable.None ? null : remember,
                             presetAudit, full: full, step: ShowStep, rankOnly: rankOnly,
                             offerDns: (report, network) => OfferDnsAsync(report, probeGames, network, cancellation.Token),
+                            incumbent: previousChoice.Donor == null ? previousChoice.Base : null,
                             resetMeasured: () =>
                             {
                                 measuredCandidate = null;
@@ -942,6 +950,12 @@ internal sealed partial class MainWindow : Form
                     cancellation.Token.ThrowIfCancellationRequested();
                     if (run != null)
                     {
+                        if (previewRepair != null)
+                        {
+                            StartMonitoring(result, games);
+                            previewRepair(result);
+                            return;
+                        }
                         CommitConfiguration(next, games);
                         undoChoice = previousChoice;
                         undoGames = previousGames;
@@ -982,6 +996,7 @@ internal sealed partial class MainWindow : Form
                     measuredCandidate = null;
                     reason = error.Message;
                     launchFailure = StartupMessage(error);
+                    if (!rankOnly) usage.Failure();
                 }
                 finally
                 {
@@ -1297,7 +1312,7 @@ internal sealed partial class MainWindow : Form
                 error is TimeoutException || error is System.Net.NetworkInformation.NetworkInformationException))
                 throw;
             dnsReadError = true;
-            if (restoreInterrupted && dnsOverride != null) dnsRestoreFailed = true;
+            if (restoreInterrupted && dnsOverride != null) { dnsRestoreFailed = true; usage.DnsError(); }
             dnsRecoveryError = dnsRestoreFailed ?
                 "Не удалось восстановить DNS предыдущего сеанса. " + error.Message :
                 "Не удалось прочитать состояние DNS. " + error.Message;
@@ -1400,7 +1415,9 @@ internal sealed partial class MainWindow : Form
                 return await DiagnoseNetworkAsync(enableDns: true, provider: provider ?? ChosenProvider, baseline: baseline) != null;
             }
             DnsNetworkSwitch previous = dnsOverride;
-            bool restored = await Task.Run(() => previous.Restore());
+            bool restored;
+            try { restored = await Task.Run(() => previous.Restore()); }
+            catch { usage.DnsError(); throw; }
             RefreshDnsMode();
             networkDetails = restored ? "Вернули прежние настройки DNS." :
                 "DNS уже изменён в Windows. Сохранены текущие настройки.";
@@ -1557,7 +1574,10 @@ internal sealed partial class MainWindow : Form
         }
         if (rejection != null || failure != null)
         {
-            if (!await Task.Run(() => change.Restore()))
+            bool rolledBack;
+            try { rolledBack = await Task.Run(() => change.Restore()); }
+            catch { usage.DnsError(); throw; }
+            if (!rolledBack)
                 throw new InvalidOperationException("Настройки DNS на адаптере изменились во время проверки.", failure);
             if (failure != null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
@@ -1674,7 +1694,12 @@ internal sealed partial class MainWindow : Form
                         ShowEndpointResults(games, report.Stable, report);
                         ShowCheckDetails(null, games, report.Stable, report);
                     }
-                    if (!enableDns && !quick) feedbackPing = pingSummary;
+                    if (!enableDns && !quick)
+                    {
+                        feedbackPing = pingSummary;
+                        pingAt = DateTime.Now;
+                        if (pingSummary != null) pingSummary.SaveTo(usage);
+                    }
                     if (quick)
                     {
                         checkedNetwork = measuredNetwork;
@@ -1771,6 +1796,7 @@ internal sealed partial class MainWindow : Form
     private void StartMonitoring(PresetResult result, Reachable games)
     {
         startedAt = DateTime.UtcNow;
+        usage.Begin(result.Choice);
         ShowRunningChecks(result.Choice, games, result.Checks, result.Report);
         WatchEngine();
     }
@@ -1886,8 +1912,7 @@ internal sealed partial class MainWindow : Form
         }
         catch (Exception error)
         {
-            if (run == null)
-                ResetGameResults();
+            if (run == null) { usage.Failure(); ResetGameResults(); }
             SetStatus(run == null ? "Ошибка запуска" : "Ошибка остановки",
                 run == null ? StartupMessage(error) : error.Message, Error);
             if (run == null && presetAudit != null) presetAudit.Complete(detail.Text);
@@ -2001,6 +2026,7 @@ internal sealed partial class MainWindow : Form
                 }
                 else if (result.Run == null)
                 {
+                    usage.Failure();
                     NetworkReport report = result.Report ?? result.Diagnostic;
                     ShowCheckDetails(null, games, result.Checks, report);
                     if (report != null) ShowEndpointResults(games, result.Checks, report);
@@ -2033,6 +2059,7 @@ internal sealed partial class MainWindow : Form
             {
                 ResetGameResults();
                 if (run == null) RefreshExternal();
+                if (!rankOnly) usage.Failure();
                 SetStatus(logon ? "Автозапуск остановлен" : named == null ? "Автоподбор остановлен" :
                     "Профиль не запущен", StartupMessage(error), Error);
                 presetAudit.Complete(detail.Text);
@@ -2090,6 +2117,7 @@ internal sealed partial class MainWindow : Form
             {
                 manualStarting = false;
                 string preset = (string)configuredSelection;
+                usage.Begin(new PresetChoice(preset));
                 SetStatus("Движок запущен", "Проверяем доступность адресов · " + preset, Muted);
                 Reachable games = SelectedGames();
                 EngineRun checkedRun = run;
@@ -2159,6 +2187,8 @@ internal sealed partial class MainWindow : Form
         monitor.Stop();
         subscribed = null;
         manualStarting = false;
+        usage.End();
+        if (failed) usage.Failure();
         EngineRun stoppingRun = run;
         run = null;
         activeChoice = null;
@@ -2214,6 +2244,7 @@ internal sealed partial class MainWindow : Form
 
     private void ReleaseRun()
     {
+        usage.End();
         if (manualProbe != null) manualProbe.Cancel();
         monitor.Stop();
         subscribed = null;

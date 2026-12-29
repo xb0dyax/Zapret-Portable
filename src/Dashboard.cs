@@ -7,8 +7,8 @@ using System.Windows.Forms;
 internal sealed partial class MainWindow
 {
     // Existing page IDs are also used by repair, ranking and profile actions.
-    private readonly string[] titles = { "Обзор", "Профили", "Рейтинг ALT", "Диагностика", "Настройки", "Игры", "Проверки", "Конструктор", "Расширенные", "Обратная связь", "Руководство", "Выбор ALT", "Проблемы связи", "Программа" };
-    private readonly Panel[] pages = new Panel[14];
+    private readonly string[] titles = { "Обзор", "Профили", "Рейтинг ALT", "Диагностика", "Настройки", "Игры", "Проверки", "Конструктор", "Расширенные", "Обратная связь", "Руководство" };
+    private readonly Panel[] pages = new Panel[11];
     private readonly Dictionary<int, FlowButton> navigation = new Dictionary<int, FlowButton>();
     private readonly Dictionary<int, FlowButton> tabs = new Dictionary<int, FlowButton>();
     private FlowButton exitButton;
@@ -139,7 +139,6 @@ internal sealed partial class MainWindow
         heading = Caption(frame, titles[0], 234, 13, 404, 48, 20, "", true);
         ButtonAt(frame, "В трей", 868, 18, 120, 40, delegate { Hide(); }, "link", "\uE896");
         AddTabs(new[] { 8, 2, 1, 7 }, new[] { "ALT и DNS", "Рейтинг ALT", "Профили", "Конструктор" });
-        AddTabs(new[] { 10, 11, 12, 13 }, new[] { "Быстрый старт", "ALT и профили", "Проблемы связи", "Программа" });
         AddTabs(new[] { 3, 6 }, new[] { "Сеть и отчёты", "Проверки" });
         for (int i = 0; i < pages.Length; i++)
         {
@@ -201,8 +200,8 @@ internal sealed partial class MainWindow
             Caption(results, names[i], left, y, 132, 31, 11, "", true);
             cells[keys[i]] = Caption(results, "", left+133, y, 210, 31, 10.5f, "tone", true);
         }
-        resultAdvice = Caption(results, "", 25, 153, 500, 48);
-        fix = ButtonAt(results, "Исправить", 538, 157, 188, 42, async delegate { await HelpAsync(null); }, "link");
+        resultAdvice = Caption(results, "", 25, 153, 488, 48, 10);
+        fix = ButtonAt(results, "Исправить проблемы", 522, 157, 204, 42, async delegate { await HelpAsync(null); }, "link", null, 10);
         openChecks = ButtonAt(results, "", 24, 215, 702, 46, delegate { FilterChecks(0); ShowPage(6); });
         if (GamesAvailable) BuildGames();
         else
@@ -476,6 +475,13 @@ internal sealed partial class MainWindow
     }
 
     private FlowButton compareDns;
+    internal static decimal DnsScore(PingDiagnostics.Sample sample)
+    {
+        return 50m * sample.Received / 6m +
+            (sample.Median.HasValue ? 35m * 100m / (100m + sample.Median.Value) : 0m) +
+            (sample.Jitter.HasValue ? 15m * 20m / (20m + sample.Jitter.Value) : 0m);
+    }
+
     private string dnsBenchmark;
 
     private async System.Threading.Tasks.Task CompareDnsAsync()
@@ -500,15 +506,16 @@ internal sealed partial class MainWindow
                     ShowText("Сравнение DoH", "Подключение изменилось или не определено. Повторите тест.");
                     return;
                 }
-                var ordered = results.OrderByDescending(x => x.Data.Received)
-                    .ThenBy(x => x.Data.Jitter ?? long.MaxValue).ThenBy(x => x.Data.Median ?? long.MaxValue).ToArray();
+                benchmarkAt = DateTime.Now;
+                var ordered = results.OrderByDescending(x => x.Data.Received == 6)
+                    .ThenByDescending(x => DnsScore(x.Data)).ToArray();
                 var best = ordered[0];
                 dnsBenchmark = string.Join("\n", ordered.Select(x => x.Name + " · " + x.Data.Describe()));
                 bool tie = ordered.Skip(1).Any(x => x.Data.Received == best.Data.Received &&
-                    x.Data.Jitter == best.Data.Jitter && x.Data.Median == best.Data.Median);
+                    DnsScore(x.Data) == DnsScore(best.Data));
                 ShowText("Сравнение DoH", (best.Data.Received < 6 ? "Нет сервера с шестью успешными ответами." :
                     tie ? "Несколько серверов показали одинаковый результат." : "Рекомендуем " + best.Name) +
-                    "\n\n" + dnsBenchmark + "\n\nСначала число ответов, затем джиттер и время DNS-запроса. " +
+                    "\n\n" + dnsBenchmark + "\n\nРекомендуем только при 6/6. Ответы — 50%, скорость — 35%, стабильность — 15%. " +
                     "После двух первых неудач тест сервера прекращается. Это не пинг голосового канала. " +
                     "DNS не изменён. Чтобы применить результат, выберите сервер в списке и включите DoH.");
             }
@@ -578,36 +585,58 @@ internal sealed partial class MainWindow
         get { return dnsPicker.SelectedIndex <= 0 ? null : RobloxDnsAlternative.Resolvers[dnsPicker.SelectedIndex - 1]; }
     }
 
+    private sealed class Topic
+    {
+        internal string Question, Link, Answer, Section;
+        internal int Target;
+        public override string ToString() { return Question; }
+    }
+    private readonly List<Topic> topics = new List<Topic>();
+    private TextBox guideSearch;
+    private ListBox questions;
+
     private void GuideCard(int page, int row, string title, string link, int target, string explanation)
     {
-        var card = Card(pages[page], row * 153, 143);
-        Subtitle(card, title, 21, 14, 501);
-        ButtonAt(card, link, 526, 9, 208, 38, delegate { ShowPage(target); }, "link", null, 10);
-        Caption(card, explanation, 22, 46, 708, 86, 10.5f);
+        topics.Add(new Topic { Question = title, Link = link, Target = target, Answer = explanation,
+            Section = new[] { "Первые шаги", "ALT и профили", "Связь", "Программа" }[page - 10] });
+    }
+
+    private static string SearchKey(string text)
+    {
+        return text.ToLowerInvariant().Replace('ё','е').Replace("ютуб","youtube").Replace("дискорд","discord")
+            .Replace("днс","dns").Replace("дох","doh").Replace("альт","alt").Replace("виндиверт","windivert");
     }
 
     private void BuildGuide()
     {
-        GuideCard(10, 0, "Первое подключение", "Обзор", 0,
+        GuideCard(10, 0, "Как подключиться в первый раз?", "Обзор", 0,
             "Закройте другие копии программы. Нажмите «Старт» и дождитесь результата. В автоподборе программа остановится на первом подходящем ALT. Его название появится над результатом.");
-        GuideCard(10, 1, "Как понять результат", "Проверки", 6,
+        GuideCard(10, 1, "Почему 7 из 7, а сайт не работает?", "Проверки", 6,
             "Семь проверок показывают, какие адреса ответили. Даже при 7 из 7 откройте нужное видео или зайдите в голосовой канал. Чтобы увидеть причину ошибки, выберите строку проверки.");
         GuideCard(10, 2, "Свернуть или остановить", "Обзор", 0,
             "Крестик и «В трей» оставляют подключение активным. Один щелчок по значку возвращает окно. «Стоп» выключает движок, но оставляет DoH. «Выход» завершает оба и возвращает прежний DNS.");
-        GuideCard(10, 3, "Если вы уже нашли рабочий ALT", "ALT и DNS", 8,
+        GuideCard(10, 3, "Как закрепить ALT и отключить автоподбор?", "ALT и DNS", 8,
             "Выберите его в списке. Нажмите «Выбрать для старта» или «Применить режим». Выбор сохранится после перезапуска. Для возврата к автоматическому поиску так же примените «Автоподбор».");
+        GuideCard(11, 4, "Что такое ALT и какой выбрать?", "ALT и DNS", 8,
+            "ALT — вариант правил обработки трафика. Номер означает другой набор правил. ALT11 не обязательно лучше ALT6. Начните с автоподбора, затем проверьте видео или звонок. Если всё работает, менять вариант необязательно.");
+        GuideCard(11, 5, "Почему «Старт» и полный тест выбирают разные ALT?", "Рейтинг ALT", 2,
+            "«Старт» заканчивает поиск при первом полном успехе. Сначала пробуем лидера за последние 7 дней для этой сети, игр и режима DNS. Полный тест сравнивает все ALT и повторно проверяет до трёх лидеров. При разнице до 0,5 балла баланс может оставить активный ALT.");
         GuideCard(11, 0, "Как сравнить ALT", "Рейтинг ALT", 2,
             "В ручном режиме и профиле нажмите «Сравнить ALT». Связь временно прервётся. После теста вернётся исходный режим. В автоподборе «Найти лучший ALT» может сразу сменить вариант.");
         GuideCard(11, 1, "Как читать рейтинг", "Рейтинг ALT", 2,
-            "Главное — доступность. «Баланс качества» учитывает стабильность и даёт допуск 5 мс. «Приоритет пинга» выбирает меньшую задержку. Смените режим в настройках и повторите тест. Откройте строку для подробностей.");
+            "Главное — доступность. «Баланс качества» учитывает стабильность и даёт допуск 5 мс. «Приоритет пинга» выбирает меньшую задержку. Для тестов с 1.0.4 смените режим в настройках и откройте рейтинг. Оба варианта уже рассчитаны.");
         GuideCard(11, 2, "Сохранить удачный вариант", "Профили", 1,
             "На рабочем подключении нажмите «Сохранить как…» и задайте имя. В списке можно применить или экспортировать профиль. Импорт добавляет профиль в список. Для запуска выберите его отдельно.");
         GuideCard(11, 3, "Собрать свой профиль", "Конструктор", 7,
             "Выберите основной ALT и блок из другого варианта. Посмотрите результат через «Просмотреть BAT», сохраните как профиль и примените его. Если не уверены, начните со штатных ALT. Раздел игр пока в разработке.");
+        GuideCard(12, 4, "Зачем включать DNS и DoH?", "ALT и DNS", 8,
+            "DNS переводит имя сайта в адрес. DoH шифрует запрос к DNS-серверу. Если браузер пишет NXDOMAIN, попробуйте DoH и снова откройте страницу. Настройка действует на весь адаптер. Более быстрый DNS не гарантирует меньший пинг в звонке.");
+        GuideCard(12, 5, "Как понять пинг, потери и джиттер?", "Рейтинг ALT", 2,
+            "Пинг — время ответа в миллисекундах. Джиттер показывает, насколько оно меняется. При близком пинге полезнее стабильные ответы. Сайт может пропускать запросы ICMP даже при исправной связи. Проверяйте голос в самом Discord.");
         GuideCard(12, 0, "Если не открывается сайт", "ALT и DNS", 8,
             "DoH шифрует запросы адресов сайтов. «Сравнить DNS» проверит три сервера без изменения настроек. При включении DoH для всего адаптера в режиме «Автоматически» пробуем Cloudflare, Google и Quad9 до первого успеха.");
         GuideCard(12, 1, "YouTube открывается без видео", "Проверки", 6,
-            "Проверьте главную страницу и ролик отдельно. Если страница работает, а видео зависает, попробуйте другой ALT. Три проверки YouTube охватывают короткую ссылку, миниатюру и видеосервер.");
+            "Проверьте главную страницу и ролик отдельно. Даже при 7/7 нажмите «Исправить проблемы» на обзоре. Выберите «Попробовать другой ALT» и снова откройте видео. Подтвердите результат или верните прежний вариант.");
         GuideCard(12, 2, "Высокий пинг в Discord", "ALT и DNS", 8,
             "Сравните два ALT в одном голосовом канале без смены DNS. После переключения переподключитесь к звонку. Смотрите пинг и потери пакетов в Discord. Проверка Gateway API не измеряет задержку голоса.");
         GuideCard(12, 3, "Как найти причину сбоя", "Диагностика", 3,
@@ -620,6 +649,66 @@ internal sealed partial class MainWindow
             "Укажите ALT, режим DNS, действия и результат. Контакт необязателен. По желанию добавьте сводку и проверьте её перед отправкой. Пинг появится после проверки сети или рейтинга. Не указывайте пароли.");
         GuideCard(13, 3, "Как удалить программу", "Настройки", 4,
             "Выключите автозапуск и DoH, проверьте возврат DNS и нажмите «Выход». Для ZIP удалите папку копии. Для установки используйте удаление в Windows. Очистка данных доступна в установщике с 1.0.2. Сохраните нужные списки заранее.");
+        GuideCard(13, 4, "Зачем права администратора и WinDivert?", "Диагностика", 3,
+            "Движок использует драйвер WinDivert для обработки сетевых пакетов. Права нужны и для изменения DNS адаптера. Если защитник блокирует файл, остановите установку и проверьте источник. Не отключайте защиту.");
+        GuideCard(13, 5, "Что попадает в сводку и где она хранится?", "Обратная связь", 9,
+            "Статистика за 30 дней хранится рядом с программой в FlowsealPortable. Рейтинг сохраняется отдельно. Отправка возможна только по кнопке. Включите сводку, проверьте текст и дату замеров. Для обновления снимка выключите и включите переключатель.");
+
+        var page = pages[10];
+        var top = Card(page, 0, 76);
+        Caption(top, "Поиск", 22, 17, 81, 40, 12, "", true);
+        guideSearch = Put(top, new TextBox { Tag = "input", Font = Face(12), MaxLength = 100,
+            AccessibleName = "Поиск по вопросам и ответам" }, 112, 22, 477, 33);
+        ButtonAt(top, "Очистить", 601, 17, 132, 40, delegate { guideSearch.Clear(); guideSearch.Focus(); }, "link");
+        var list = Card(page, 89, 296);
+        var count = Caption(list, "", 22, 9, 705, 34, 11, "accent", true);
+        questions = Put(list, new ListBox { BorderStyle = BorderStyle.None, IntegralHeight = false,
+            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = (int)(38*scale), Font = Face(11),
+            AccessibleName = "Вопросы" }, 14, 50, 726, 230);
+        questions.DrawItem += delegate(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= questions.Items.Count) return;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (var fill = new SolidBrush(selected ? WindowTheme.Blend(theme.Surface, theme.Accent, 15) : theme.Surface))
+                e.Graphics.FillRectangle(fill, e.Bounds);
+            var rect = e.Bounds;
+            rect.Inflate(-(int)(9*scale),0);
+            Art.Text(e.Graphics, questions.Items[e.Index].ToString(), questions.Font, rect, selected ? theme.Accent : theme.Ink);
+        };
+        var detailCard = Card(page, 398, 266);
+        var title = Caption(detailCard, "", 22, 14, 710, 38, 12, "", true);
+        var answer = Caption(detailCard, "", 22, 58, 710, 134, 11);
+        answer.TextAlign = ContentAlignment.TopLeft;
+        var jump = ButtonAt(detailCard, "", 21, 202, 260, 43, delegate {
+            var topic = questions.SelectedItem as Topic;
+            if (topic != null) ShowPage(topic.Target);
+        }, "primary");
+        var section = Caption(detailCard, "", 308, 204, 420, 40);
+        Action show = delegate {
+            var q = questions.SelectedItem as Topic;
+            title.Text = q == null ? "Совпадений нет" : q.Question;
+            answer.Text = q == null ? "Попробуйте одно слово, например «пинг», «YouTube» или «удалить»." : q.Answer;
+            jump.Visible = q != null;
+            jump.Text = q == null ? "" : "Открыть · " + q.Link;
+            section.Text = q == null ? "" : q.Section;
+        };
+        questions.SelectedIndexChanged += delegate { show(); };
+        EventHandler filter = delegate {
+            var words = SearchKey(guideSearch.Text).Split(new[] {' ', '?', ','}, StringSplitOptions.RemoveEmptyEntries);
+            questions.BeginUpdate();
+            questions.Items.Clear();
+            foreach (var t in topics)
+            {
+                string key = SearchKey(t.Question + " " + t.Answer + " " + t.Section + " " + t.Link);
+                if (words.All(w => key.Contains(w))) questions.Items.Add(t);
+            }
+            if (questions.Items.Count > 0) questions.SelectedIndex = 0;
+            questions.EndUpdate();
+            count.Text = words.Length == 0 ? "Выберите вопрос   ·   Список можно прокрутить" : "Найдено вопросов · " + questions.Items.Count;
+            show();
+        };
+        guideSearch.TextChanged += filter;
+        filter(null, EventArgs.Empty);
     }
 
     private CheckBox confirmExit;
@@ -678,7 +767,7 @@ internal sealed partial class MainWindow
                 return;
             }
             UpdateRankingHint();
-            hints.SetToolTip(rankingHint, "Чтобы пересчитать рейтинг, запустите полный тест ALT.");
+            hints.SetToolTip(rankingHint, "Для тестов с 1.0.4 откройте рейтинг заново. Повторный тест не нужен.");
         };
         confirmExit = StartupOption(about, "Спрашивать перед выходом при активном подключении", "confirm-exit", true, 96);
         Caption(about, "Zapret Portable " + ProductRelease.Version + "   ·   x_b0dya_x   ·   На основе Flowseal и zapret2 от bol-van", 21, 146, 710, 36, 10.5f);
@@ -717,7 +806,7 @@ internal sealed partial class MainWindow
         settingsNote.Text = applyMode.Enabled ?
             "Выбор ещё не применён. Нажмите «" + applyMode.Text + "» перед полным тестом." :
             presets.SelectedIndex <= 0 ?
-            "При автоподборе остановимся на первом рабочем ALT." :
+            "Сначала проверим лидера рейтинга за 7 дней, если условия совпадают." :
             presets.SelectedItem is NamedProfile ? "Если связь ухудшится, попробуем вернуть прежний ALT." :
             "Запомним этот ALT после применения. Проверки не переключат его автоматически.";
     }

@@ -16,9 +16,16 @@ internal static class PingDiagnostics
     {
         internal readonly int Sent, Received;
         internal readonly long? Median, Jitter;
+        private readonly long[] ordered;
+        internal static Sample Merge(Sample a, Sample b)
+        {
+            if (a == null || b == null) return b ?? a;
+            return new Sample(a.Sent + b.Sent, a.ordered.Concat(b.ordered));
+        }
         internal Sample(int sent, IEnumerable<long> replies)
         {
-            var times = replies.ToArray();
+            ordered = replies.ToArray();
+            var times = ordered.ToArray();
             Sent = sent;
             Received = times.Length;
             if (Received < 2) return;
@@ -90,6 +97,12 @@ internal static class PingDiagnostics
                 if (sample.Jitter.HasValue) jitter.Add(sample.Jitter.Value);
                 samples.AddRange(delays);
             }
+        }
+
+        internal void SaveTo(Usage usage)
+        {
+            usage.Ping(attempts, samples.Count, samples.Count == 0 ? 0 : (long)Math.Round(samples.Average()),
+                jitter.Count == 0 ? -1 : (long)Math.Round(jitter.Average()));
         }
 
         internal string Describe()
