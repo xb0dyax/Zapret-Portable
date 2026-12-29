@@ -1,20 +1,27 @@
 # Zapret Portable
 
-Графическая оболочка для Windows x64 на основе [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube) и [zapret2](https://github.com/bol-van/zapret2). Автор оболочки — x_b0dya_x.
+**Windows x64** · [Все выпуски](https://github.com/xb0dyax/Zapret-Portable/releases) · [Справка](docs/faq.md) · [Изменения](CHANGELOG.md)
 
-По кнопке **Старт** программа подбирает вариант подключения (ALT) и показывает его название и результаты проверок. Можно закрепить ALT вручную и сохранить выбор после перезапуска.
+Нажмите **Старт**, чтобы подобрать рабочий вариант подключения (ALT). На экране сразу видны активный ALT и результаты проверки сервисов. Если вы уже знаете подходящий вариант, его можно закрепить вручную.
 
-**Windows x64 · [Версия 1.0.2](https://github.com/xb0dyax/Zapret-Portable/releases/tag/v1.0.2)**
+## Скачать 1.0.2
 
-[Скачать установщик](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/Zapret-Portable-Setup-1.0.2.exe) · [Скачать ZIP](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/Zapret-Portable-v1.0.2.zip) · [SHA-256](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/SHA256SUMS.txt)
+| Вариант | Как использовать |
+| --- | --- |
+| [Установщик для Windows](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/Zapret-Portable-Setup-1.0.2.exe) | Установка с ярлыками и удалением через Windows |
+| [Переносная версия ZIP](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/Zapret-Portable-v1.0.2.zip) | Распакуйте архив целиком в отдельную папку и откройте ZapretPortable.exe |
 
-Выберите один вариант. Установщик добавит ярлыки и удаление через Windows. Для переносной версии распакуйте ZIP целиком в отдельную папку.
-
-[Вопросы и удаление](docs/faq.md) · [Конфиденциальность](#подключения-и-данные) · [Изменения](CHANGELOG.md) · [Сборка из исходников](RELEASING.md) · [Выпуски](https://github.com/xb0dyax/Zapret-Portable/releases)
+[Контрольные суммы SHA-256](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/SHA256SUMS.txt) · [Исходники библиотек](https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.2/Library-Sources-v1.0.2.zip) · [Конфиденциальность](#подключения-и-данные) · [Сборка](RELEASING.md)
 
 ![Название ALT и результаты проверки на обзоре](docs/overview.png)
 
 *Обзор и [настройки](docs/settings.png) показаны на тестовой сборке с имитацией сети.*
+
+## Готовим 1.0.3
+
+В новой версии можно будет сравнить ALT с возвратом к ручному выбору, выбрать между стабильностью и минимальным пингом сайтов, а также проверить три сервера DoH без изменения DNS Windows.
+
+[Настройки 1.0.3](docs/ranking-103.png) · [Руководство в приложении](docs/guide-103.png) · [Все изменения](CHANGELOG.md)
 
 ## Почему может сработать антивирус
 
@@ -61,6 +68,8 @@
 При запуске в трее главное окно остаётся скрытым. Если есть новая версия, обновление можно запустить из меню в трее или из открытого окна. Вручную проверить версию можно в [настройках](docs/settings.png). Программа проверяет подпись ZIP до замены файлов. Настройки, история, профили и пользовательские списки сохраняются. Изменения штатных файлов комплекта будут заменены.
 
 ## Исходники и лицензии
+
+Автор оболочки — x_b0dya_x. В основе проекта [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube) и [zapret2](https://github.com/bol-van/zapret2).
 
 [Код приложения](src/) · [Тесты](tests/) · [Обработчик отзывов](feedback-worker/) · [Сборка ZIP](build.ps1) · [Сборка установщика](setup.ps1)
 
