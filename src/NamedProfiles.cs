@@ -34,7 +34,14 @@ internal static class NamedProfiles
 
     internal static NamedProfile[] Load(string[] presets, out string selected)
     {
+        string manual;
+        return Load(presets, out selected, out manual);
+    }
+
+    internal static NamedProfile[] Load(string[] presets, out string selected, out string manual)
+    {
         selected = null;
+        manual = null;
         if (!File.Exists(Catalog))
             return new NamedProfile[0];
         XElement root = ReadXml(Catalog, 1024 * 1024);
@@ -44,14 +51,16 @@ internal static class NamedProfiles
         if (profiles.Select(profile => profile.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != profiles.Length)
             throw new InvalidDataException("В каталоге профилей повторяются имена.");
         selected = (string)root.Attribute("selected");
+        if (selected == null) manual = (string)root.Attribute("manual");
         return profiles;
     }
 
-    internal static void Save(IEnumerable<NamedProfile> profiles, NamedProfile selected)
+    internal static void Save(IEnumerable<NamedProfile> profiles, NamedProfile selected, string manual = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Catalog));
         WriteXml(Catalog, new XElement("flowseal-profiles", new XAttribute("version", 1),
-            selected == null ? null : new XAttribute("selected", selected.Name), profiles.Select(WriteProfile)));
+            selected != null ? new XAttribute("selected", selected.Name) :
+                manual == null ? null : new XAttribute("manual", manual), profiles.Select(WriteProfile)));
     }
 
     internal static NamedProfile Import(string path, string[] presets)

@@ -40,19 +40,14 @@ internal enum Reachable
     WebGames = Overwatch,
     Archived = Minecraft | Fortnite | Valorant | League | Genshin | Dota | CounterStrike,
     Games = Roblox | Apex | Pubg | WebGames,
-    DiscordGateway = 1 << 19,
-    DiscordCdn = 1 << 20,
-    DiscordUpdates = 1 << 21,
-    YouTubeWeb = 1 << 22,
     YouTubeShort = 1 << 23,
     YouTubeVideo = 1 << 24,
     GoogleStatic = 1 << 25,
-    CloudflareWeb = 1 << 26,
     CloudflareCdn = 1 << 27,
-    DiscordSites = Discord | DiscordGateway | DiscordCdn | DiscordUpdates,
-    YouTubeSites = YouTube | YouTubeWeb | YouTubeShort | YouTubeVideo,
+    DiscordSites = Discord,
+    YouTubeSites = YouTube | YouTubeShort | YouTubeVideo,
     GoogleSites = ControlBackup | GoogleStatic,
-    CloudflareSites = CloudflareWeb | CloudflareCdn,
+    CloudflareSites = CloudflareCdn,
     MainSites = DiscordSites | YouTubeSites | GoogleSites | CloudflareSites
 }
 
@@ -79,9 +74,10 @@ internal sealed class PresetResult
 
     internal static string Describe(Reachable checks)
     {
-        int passed = NetworkDiagnostics.SelectedProbes(Reachable.None)
-            .Count(probe => (probe.Check & checks & Reachable.MainSites) != 0);
-        return "Основные адреса: " + passed + "/12";
+        var sites = NetworkDiagnostics.SelectedProbes(Reachable.None)
+            .Where(probe => (probe.Check & Reachable.MainSites) != 0).ToArray();
+        int passed = sites.Count(probe => (probe.Check & checks) != 0);
+        return "Основные адреса: " + passed + "/" + sites.Length;
     }
 }
 
@@ -242,7 +238,7 @@ internal static class AutoPreset
     }
 
     internal static async Task<PresetResult> StartChoiceAsync(string directory, PresetChoice choice, Reachable games,
-        Reachable probeGames, Reachable required, bool restoring, Action engineStarting, CancellationToken token,
+        Reachable probeGames, Reachable required, bool keepDespiteChecks, Action engineStarting, CancellationToken token,
         PresetAudit audit = null)
     {
         string network = NetworkKey();
@@ -252,7 +248,7 @@ internal static class AutoPreset
         if (choice.Donor != null && script == null)
             throw new InvalidOperationException("Не удалось собрать сохранённый персональный пресет.");
         return await TryPresetAsync(directory, choice, games, network, checks => true,
-            checks => restoring || ((checks & required) == required &&
+            checks => keepDespiteChecks || ((checks & required) == required &&
                 (checks & NetworkDiagnostics.Expected(games)) != 0),
             engineStarting, token, script, probeGames, audit: audit);
     }
@@ -576,6 +572,10 @@ internal static class AutoPreset
         return dns == null ? "DNS Windows" : dns.Provider + (dns.Local ? " · локальный DoH" : " · DoH");
     }
 
+    // Keep the last ALT, but don't mix rankings or success counts across probe sets.
+    private const string ProbeSet = ".v4";
+    private const string RankingSuffix = ProbeSet + ".ranking.txt";
+
     private static string StatsPath(string history, out string mode)
     {
         mode = null;
@@ -584,7 +584,7 @@ internal static class AutoPreset
         catch (Exception) { return null; }
         if (mode == null) return null;
         var key = mode.Replace(" · ", "-").Replace(" ", "-");
-        return Path.ChangeExtension(history, ".stats-" + key + ".txt");
+        return Path.ChangeExtension(history, ProbeSet + ".stats-" + key + ".txt");
     }
 
     private static List<AltStats> ReadStats(string[] lines, string[] presets)
@@ -709,7 +709,7 @@ internal static class AutoPreset
 
     private static string RankingPath(string history)
     {
-        return history == null ? null : Path.ChangeExtension(history, ".v2.ranking.txt");
+        return history == null ? null : Path.ChangeExtension(history, RankingSuffix);
     }
 
     private static string[] RankingOrder(string history)
@@ -796,7 +796,7 @@ internal static class AutoPreset
         {
             var folder = new DirectoryInfo(Path.GetDirectoryName(path));
             if (!folder.Exists) return "";
-            foreach (var file in folder.GetFiles("*.v2.ranking.txt")
+            foreach (var file in folder.GetFiles("*" + RankingSuffix)
                 .OrderByDescending(f => f.Name.StartsWith(network + ".") || f.Name.StartsWith(network + "-"))
                 .ThenByDescending(f => f.LastWriteTimeUtc))
             {

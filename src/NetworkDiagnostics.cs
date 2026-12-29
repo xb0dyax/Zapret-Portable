@@ -391,14 +391,17 @@ internal sealed class NetworkReport
         if (CdnWithoutAddress != Reachable.None)
             advice = "\nAPI Roblox вернул ссылку, но Windows не получила IP для загрузки. Сравните с результатом альтернативного DNS. Смена ALT сама по себе не исправляет отсутствие DNS-записи.";
         else if (DnsFailures != Reachable.None && (Stable & Reachable.Controls) == Reachable.Controls)
-            advice = "\nКонтрольные адреса отвечают. Откройте «Сеть» и проверьте DNS для недоступных узлов.";
+            advice = "\nКонтрольные адреса отвечают. Посмотреть настройки DNS можно в разделе «Расширенные» → «ALT и DNS» → «Адаптер и DNS».";
         return Summary + delay + advice + "\n\n" + DescribeReadings() +
             "\n\nДля картинок время включает загрузку, для остальных адресов — получение ответа HTTPS. Пинг матча и потери игровых пакетов не измерялись.";
     }
 
     internal string DescribeReadings(bool primaryOnly = false)
     {
-        return string.Join("\n", primaryOnly ? details.Where((line, index) => Results[index].Probe.IsPrimary) : details);
+        string primary = string.Join("\n", details.Where((line, index) => Results[index].Probe.IsPrimary));
+        if (primaryOnly) return primary;
+        string extra = string.Join("\n", details.Where((line, index) => !Results[index].Probe.IsPrimary));
+        return extra.Length == 0 ? primary : primary + "\n\nДополнительные проверки\n" + extra;
     }
 
     internal string DescribeChecks(Reachable selected)
@@ -417,20 +420,24 @@ internal static class NetworkDiagnostics
 {
     private static readonly NetworkProbe[] BaseProbes =
     {
-        new NetworkProbe(Reachable.Discord, "Discord · сайт", "https://discord.com/", null),
-        new NetworkProbe(Reachable.DiscordGateway, "Discord · Gateway", "https://gateway.discord.gg/", null),
-        new NetworkProbe(Reachable.DiscordCdn, "Discord · CDN", "https://cdn.discordapp.com/", null),
-        new NetworkProbe(Reachable.DiscordUpdates, "Discord · обновления", "https://updates.discord.com/", null),
-        new NetworkProbe(Reachable.YouTubeWeb, "YouTube · сайт", "https://www.youtube.com/", "text/html"),
+        new NetworkProbe(Reachable.Discord, "Discord · Gateway API", "https://discord.com/api/v10/gateway", "application/json", gatewayApi: true),
         new NetworkProbe(Reachable.YouTubeShort, "YouTube · короткие ссылки", "https://youtu.be/", null),
         new NetworkProbe(Reachable.YouTube, "YouTube · миниатюра", "https://i.ytimg.com/vi/jNQXAC9IVRw/default.jpg", "image/"),
         new NetworkProbe(Reachable.YouTubeVideo, "YouTube · видеосервер", "https://redirector.googlevideo.com/", null),
         new NetworkProbe(Reachable.ControlBackup, "Google · сайт", "https://www.google.com/", "text/html"),
         new NetworkProbe(Reachable.GoogleStatic, "Google · статические файлы", "https://www.gstatic.com/", null),
-        new NetworkProbe(Reachable.CloudflareWeb, "Cloudflare · сайт", "https://www.cloudflare.com/", "text/html"),
         new NetworkProbe(Reachable.CloudflareCdn, "Cloudflare · CDN", "https://cdnjs.cloudflare.com/", null),
-        new NetworkProbe(Reachable.Control, "Контроль · example.com", "https://example.com/", "text/html"),
-        new NetworkProbe(Reachable.None, "Discord · Gateway API", "https://discord.com/api/v10/gateway", "application/json", gatewayApi: true)
+        new NetworkProbe(Reachable.Control, "Контроль · example.com", "https://example.com/", "text/html")
+    };
+    // Only the explicit network report should wait for these sites.
+    private static readonly NetworkProbe[] DiagnosticSites =
+    {
+        new NetworkProbe(Reachable.None, "Discord · сайт", "https://discord.com/", null),
+        new NetworkProbe(Reachable.None, "Discord · Gateway", "https://gateway.discord.gg/", null),
+        new NetworkProbe(Reachable.None, "Discord · CDN", "https://cdn.discordapp.com/", null),
+        new NetworkProbe(Reachable.None, "Discord · обновления", "https://updates.discord.com/", null),
+        new NetworkProbe(Reachable.None, "YouTube · сайт", "https://www.youtube.com/", "text/html"),
+        new NetworkProbe(Reachable.None, "Cloudflare · сайт", "https://www.cloudflare.com/", "text/html")
     };
     private static readonly NetworkProbe[] Catalog =
         BaseProbes.Concat(GameProfiles.Catalog.SelectMany(game => game.Probes)).ToArray();
@@ -442,9 +449,11 @@ internal static class NetworkDiagnostics
         ServicePointManager.DefaultConnectionLimit = 12;
     }
 
-    internal static async Task<NetworkReport> InspectAsync(Reachable games, int rounds, CancellationToken token)
+    internal static async Task<NetworkReport> InspectAsync(Reachable games, int rounds, CancellationToken token,
+        bool includeDiagnosticSites = false)
     {
         NetworkProbe[] probes = SelectedProbes(games);
+        if (includeDiagnosticSites) probes = probes.Concat(DiagnosticSites).ToArray();
         var samples = new List<ProbeReading[]>();
         for (int index = 0; index < rounds; index++)
         {

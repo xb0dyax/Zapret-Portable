@@ -9,6 +9,7 @@ using System.Web.Script.Serialization;
 
 internal static class Releases
 {
+    internal sealed class LatestUnavailableException : IOException { }
     internal sealed class Latest
     {
         public string tag_name { get; set; }
@@ -60,8 +61,20 @@ internal static class Releases
 
     internal static string LatestVersion()
     {
-        byte[] response = Get("https://api.github.com/repos/" + ReleasePackage.Project + "/releases/latest", 524288);
-        return ParseLatest(Encoding.UTF8.GetString(response), ProductRelease.Version);
+        try
+        {
+            byte[] response = Get("https://api.github.com/repos/" + ReleasePackage.Project + "/releases/latest", 524288);
+            return ParseLatest(Encoding.UTF8.GetString(response), ProductRelease.Version);
+        }
+        catch (WebException ex)
+        {
+            using (var response = ex.Response as HttpWebResponse)
+            {
+                if (response != null && response.StatusCode == HttpStatusCode.NotFound)
+                    throw new LatestUnavailableException();
+                throw;
+            }
+        }
     }
 
     internal static ReleasePackage Fetch(string version)
@@ -115,7 +128,8 @@ internal sealed partial class MainWindow
             return;
         }
 #endif
-        if (ReleasePackage.IsVersion(cached) && new Version(cached) > new Version(ProductRelease.Version))
+        if (Preferences.Read("update-day") == Today && ReleasePackage.IsVersion(cached) &&
+            new Version(cached) > new Version(ProductRelease.Version))
             ShowAvailable(cached);
 #if !SMOKE
         BeginInvoke(new Action(async () => await CheckUpdatesAsync(false)));
@@ -131,6 +145,35 @@ internal sealed partial class MainWindow
         trayUpdate.Text = "Доступна версия " + version + " — обновить";
     }
 
+    private async Task<bool> RefreshReleaseAsync(bool notify)
+    {
+        string version;
+        try
+        {
+            version = await Task.Run(() => Releases.LatestVersion());
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed || exitRequested) return false;
+            Preferences.Save("available-version", "");
+            ShowAvailable(null);
+            if (!(ex is Releases.LatestUnavailableException)) throw;
+            updateStatus.Text = "Стабильный выпуск на GitHub сейчас недоступен. Проверьте позже.";
+            return false;
+        }
+        if (IsDisposed || exitRequested) return false;
+        Preferences.Save("available-version", version ?? "");
+        ShowAvailable(version);
+        if (version != null && notify && (!Visible || WindowState == FormWindowState.Minimized) &&
+            Preferences.Read("notice-day") != Today && Preferences.Save("notice-day", Today))
+        {
+#if !SMOKE
+            tray.ShowBalloonTip(7000, "Zapret Portable", "Доступна версия " + version + ". Обновить можно через значок в трее.", ToolTipIcon.Info);
+#endif
+        }
+        return true;
+    }
+
     private async Task CheckUpdatesAsync(bool manual)
     {
         if (checkingUpdates || updating || exitRequested || !checkUpdates.Enabled) return;
@@ -140,20 +183,10 @@ internal sealed partial class MainWindow
         checkingUpdates = true;
         checkUpdates.Enabled = false;
         if (manual) updateStatus.Text = "Проверяем GitHub…";
-        Preferences.Save("update-day", Today);
+        string checkDay = Today;
         try
         {
-            string version = await Task.Run(() => Releases.LatestVersion());
-            if (IsDisposed || exitRequested) return;
-            Preferences.Save("available-version", version ?? "");
-            ShowAvailable(version);
-            if (version != null && !manual && (!Visible || WindowState == FormWindowState.Minimized) &&
-                Preferences.Read("notice-day") != Today && Preferences.Save("notice-day", Today))
-            {
-#if !SMOKE
-                tray.ShowBalloonTip(7000, "Zapret Portable", "Доступна версия " + version + ". Обновить можно через значок в трее.", ToolTipIcon.Info);
-#endif
-            }
+            await RefreshReleaseAsync(!manual);
         }
         catch (Exception)
         {
@@ -163,6 +196,8 @@ internal sealed partial class MainWindow
         }
         finally
         {
+            // Closing during the request must not mark yesterday's cached offer as current.
+            if (!IsDisposed && !exitRequested) Preferences.Save("update-day", checkDay);
             checkingUpdates = false;
             if (!IsDisposed) checkUpdates.Enabled = true;
         }
@@ -178,14 +213,17 @@ internal sealed partial class MainWindow
             updateStatus.Text = "Дождитесь завершения текущего действия и нажмите «Обновить».";
             return;
         }
-        if (Ask("Обновить до " + availableVersion + "?", "Программа скачает обновление с GitHub, проверит подпись и перезапустится. Подключение прервётся. После перезапуска нажмите «Старт».",
+        string confirmedVersion = availableVersion;
+        if (Ask("Обновить до " + confirmedVersion + "?", "Программа скачает обновление с GitHub, проверит подпись и перезапустится. Подключение прервётся. После перезапуска нажмите «Старт».",
             "Обновить", "Позже") != 0) return;
         updating = true;
         frame.Enabled = trayMenu.Enabled = false;
         try
         {
+            updateStatus.Text = "Проверяем, доступен ли выпуск…";
+            if (!await RefreshReleaseAsync(false) || availableVersion != confirmedVersion) return;
             updateStatus.Text = "Скачиваем и проверяем обновление…";
-            var package = await Task.Run(() => Releases.Fetch(availableVersion));
+            var package = await Task.Run(() => Releases.Fetch(confirmedVersion));
             if (exitRequested || IsDisposed) return;
             if (dnsReadError || dnsMismatch || networkPending || diagnosing != null || stopping)
                 throw new InvalidOperationException();

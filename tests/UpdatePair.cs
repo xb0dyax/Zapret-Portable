@@ -58,10 +58,13 @@ internal sealed partial class MainWindow
     {
         if (url == "https://api.github.com/repos/xb0dyax/Zapret-Portable/releases/latest") {
             checks++;
-            return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false}");
+            if (fault == "withdrawn") throw new Releases.LatestUnavailableException();
+            if (fault == "lookup") throw new IOException("offline");
+            if (fault == "changed") return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.2\"}");
+            return Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.1\",\"draft\":false,\"prerelease\":false}");
         }
-        const string zip = "Zapret-Portable-v1.0.0.zip";
-        const string expected = "https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.0/" + zip;
+        const string zip = "Zapret-Portable-v1.0.1.zip";
+        const string expected = "https://github.com/xb0dyax/Zapret-Portable/releases/download/v1.0.1/" + zip;
         if (url != expected && url != expected + ".sig") throw new Exception("URL");
         downloads++;
         bool sig = url != expected;
@@ -78,8 +81,14 @@ internal sealed partial class MainWindow
         string notice = Path.Combine(root, "licenses", "NOTICE.txt");
         File.Copy(Application.ExecutablePath, exe);
         File.WriteAllText(notice, "old notice");
+        string profile = Path.Combine(root, "FlowsealPortable", "profiles.txt");
+        string list = Path.Combine(root, "flowseal", "lists", "list-general-user.txt");
+        foreach (string path in new[]{ profile, list }) {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, "данные до обновления");
+        }
         string hash = PairStartup.Digest(exe);
-        var package = Releases.Fetch("1.0.0");
+        var package = Releases.Fetch("1.0.1");
         foreach (bool locked in new[]{ true, false }) {
             bool failed = false, reachedCommit = false;
             using (var held = locked ? File.OpenRead(exe) : null) {
@@ -95,7 +104,8 @@ internal sealed partial class MainWindow
             }
             CheckPair(failed && reachedCommit == !locked && package.PreviousLauncher == null &&
                 PairStartup.Digest(exe) == hash && File.ReadAllText(notice) == "old notice" &&
-                Directory.GetFiles(root,"*",SearchOption.AllDirectories).Length == 2 &&
+                File.ReadAllText(profile) == "данные до обновления" && File.ReadAllText(list) == "данные до обновления" &&
+                Directory.GetFiles(root,"*",SearchOption.AllDirectories).Length == 4 &&
                 Directory.GetDirectories(root,".zapret-*").Length == 0,
                 locked ? "locked launcher rollback" : "failed relaunch rollback");
         }
@@ -124,7 +134,7 @@ internal sealed partial class MainWindow
                 string actual = typeof(Program).Assembly.GetName().Version.ToString(3);
                 if (Environment.GetCommandLineArgs().Length == 2 &&
                     Environment.GetCommandLineArgs()[1] == "--after-update") {
-                    CheckPair(actual == "1.0.0" && run == null && !checkingUpdates, "new process after update");
+                    CheckPair(actual == "1.0.1" && run == null && !checkingUpdates, "new process after update");
                     CheckPair(checks == 0 && availableVersion == null && !trayUpdate.Available, "no stale prompt or duplicate daily query");
                     CheckPair(Preferences.Read("dns-choice") == "Quad9" && Preferences.Read("startup") == "1"
                         && startupEnabled && profiles.Count == 1, "preferences and profile reload");
@@ -134,8 +144,8 @@ internal sealed partial class MainWindow
                     RequestExit();
                     return;
                 }
-                CheckPair(actual == "0.9.9" && checks == 1 && !checkingUpdates &&
-                    availableVersion == "1.0.0" && trayUpdate.Available && !Visible &&
+                CheckPair(actual == "1.0.0" && checks == 1 && !checkingUpdates &&
+                    availableVersion == "1.0.1" && trayUpdate.Available && !Visible &&
                     Preferences.Read("notice-day") == Today, "daily hidden startup and tray action");
                 CheckPair(UpdateLogonSetting(true,false) && startupEnabled &&
                     File.ReadAllText(Path.Combine(PairRoot,"fake-task.txt")).Contains(PairStartup.Digest(Application.ExecutablePath)),
@@ -153,6 +163,22 @@ internal sealed partial class MainWindow
                 var engine = run;
                 driverCleanupNeeded = true;
                 dnsOverride = DnsNetworkSwitch.saved = new DnsNetworkSwitch { Provider="Quad9" };
+                foreach (string problem in new[]{"withdrawn","lookup","changed"}) {
+                    fault = problem;
+                    int before = checks;
+                    await InstallUpdateAsync();
+                    string expectedVersion = problem == "changed" ? "1.0.2" : null;
+                    CheckPair(checks == before + 1 && downloads == 0 && availableVersion == expectedVersion &&
+                        (Preferences.Read("available-version") ?? "") == (expectedVersion ?? "") &&
+                        trayUpdate.Available == (expectedVersion != null) && updateBanner.Visible == trayUpdate.Available &&
+                        updateNow.Visible == trayUpdate.Available && !exitRequested && !updating && frame.Enabled &&
+                        Program.PendingUpdate == null && run == engine && !engine.HasExited && dnsOverride != null &&
+                        (problem != "withdrawn" || updateStatus.Text.Contains("Стабильный выпуск")),
+                        problem + " stops before download, engine and DNS intact");
+                    fault = "";
+                    await CheckUpdatesAsync(true);
+                    CheckPair(availableVersion == "1.0.1", "stable release visible again");
+                }
                 foreach (string problem in new[]{"offline","signature","payload"}) {
                     fault = problem;
                     int count = downloads;

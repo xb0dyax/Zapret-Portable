@@ -150,6 +150,7 @@ internal sealed partial class MainWindow : Form
     private bool updatingStartup;
     private string checkDetails;
     private string networkDetails;
+    private string activeDohDetails;
     private DnsNetworkSwitch dnsOverride;
     private PresetAudit presetAudit;
     private string profileStoreError;
@@ -372,6 +373,9 @@ internal sealed partial class MainWindow : Form
             return "Распакуйте ZIP целиком и откройте приложение снова.";
         if (profileStoreError != null)
             return "Не удалось открыть каталог именованных профилей.";
+        if (missingManual) return "Сохранённый ALT недоступен. Выберите другой ALT или нажмите «Старт» для автоподбора.";
+        if (ManualPreset != null) return "Нажмите «Старт», чтобы запустить " + Friendly(ManualPreset) + ".";
+        if (configuredSelection is NamedProfile) return "Нажмите «Старт», чтобы запустить выбранный профиль.";
         return "Нажмите «Старт». Программа сама подберёт подходящий ALT и проверит связь.";
     }
 
@@ -469,7 +473,8 @@ internal sealed partial class MainWindow : Form
         finally
         {
             startup.Checked = startupEnabled;
-            autoAlt.Enabled = autoDoh.Enabled = startupEnabled;
+            autoAlt.Enabled = startupEnabled;
+            autoDoh.Enabled = startupEnabled && DnsNetworkSwitch.CanSetDns;
             updatingStartup = false;
         }
     }
@@ -547,7 +552,7 @@ internal sealed partial class MainWindow : Form
         networkPending = false;
         bool wake = resumed;
         resumed = false;
-        if (waitingForLogon && (!startupEnabled || (!autoAlt.Checked && !autoDoh.Checked)))
+        if (waitingForLogon && (!startupEnabled || (!autoAlt.Checked && !AutoDohRequested)))
             waitingForLogon = false;
         if (!waitingForLogon && run == null && dnsOverride == null) return;
         string network;
@@ -576,12 +581,14 @@ internal sealed partial class MainWindow : Form
         await DiagnoseNetworkAsync(quick: true, backgroundReason: reason);
     }
 
+    private bool AutoDohRequested { get { return DnsNetworkSwitch.CanSetDns && autoDoh.Checked; } }
+
     private async Task StartAtLogonAsync()
     {
         if (exitRequested || !startupEnabled || run != null || selection != null || switchingService)
             return;
         waitingForLogon = false;
-        if (!autoAlt.Checked && !autoDoh.Checked)
+        if (!autoAlt.Checked && !AutoDohRequested)
         {
             if (logonTrace != null) logonTrace.Mark("Автозапуск ALT и DoH выключен");
             return;
@@ -603,13 +610,18 @@ internal sealed partial class MainWindow : Form
             return;
         }
         if (logonTrace != null) logonTrace.Mark("Сеть доступна");
-        if (autoDoh.Checked && dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns)
+        if (AutoDohRequested && dnsOverride == null && !dnsReadError)
         {
             if (logonTrace != null) logonTrace.Mark("Запуск DoH");
             await ToggleDnsAsync();
             if (logonTrace != null) logonTrace.Mark(dnsOverride != null && dnsOverride.Confirmed ? "DoH включён" : "DoH не включён");
         }
         if (exitRequested || !startupEnabled || !autoAlt.Checked || run != null || selection != null) return;
+        if (missingManual || profileStoreError != null)
+        {
+            SetStatus("Автозапуск пропущен", InitialStatus(), theme.Warning);
+            return;
+        }
         if (logonTrace != null) logonTrace.Mark("Проверка служб и движка");
         ExternalFlowseal external = RefreshExternal();
         if (external == null || external.BlocksStart)
@@ -621,6 +633,23 @@ internal sealed partial class MainWindow : Form
             return;
         }
         if (logonTrace != null) logonTrace.Mark("Поиск сохранённого ALT");
+        if (ManualPreset != null)
+        {
+            if (stopping || changingDns || switchingConfiguration || driverCleanupNeeded || diagnosing != null) return;
+            try
+            {
+                ShowCheckingResults(SelectedGames());
+                StartManual(ManualPreset, SelectedGames());
+            }
+            catch (Exception error)
+            {
+                ResetGameResults();
+                SetStatus("Ошибка запуска", StartupMessage(error), Error);
+                if (presetAudit != null) presetAudit.Complete(detail.Text);
+            }
+            UpdateAction();
+            return;
+        }
         await SelectPresetAsync(SelectedGames(), true, configuredSelection as NamedProfile);
         if (logonTrace != null) logonTrace.Mark(run == null ? "ALT не запущен" :
             (activeChecks & NetworkDiagnostics.Expected(activeGames)) == NetworkDiagnostics.Expected(activeGames) ?
@@ -688,12 +717,24 @@ internal sealed partial class MainWindow : Form
         return games;
     }
 
+    private bool missingManual;
+    private string ManualPreset
+    {
+        get { return configuredSelection == null || configuredSelection == presets.Items[0] ? null : configuredSelection as string; }
+    }
+
     private void LoadNamedProfiles()
     {
         try
         {
-            string selected;
-            profiles.AddRange(NamedProfiles.Load(presetNames, out selected));
+            string selected, manual;
+            profiles.AddRange(NamedProfiles.Load(presetNames, out selected, out manual));
+            if (manual != null)
+            {
+                string available = presetNames.FirstOrDefault(name => string.Equals(name, manual, StringComparison.OrdinalIgnoreCase));
+                missingManual = available == null;
+                if (available != null) ApplyPresetSelection(available);
+            }
             profileList.Items.AddRange(profiles.ToArray());
             NamedProfile active = profiles.FirstOrDefault(profile => profile.Name == selected);
             if (active != null && CanUseProfile(active))
@@ -751,7 +792,7 @@ internal sealed partial class MainWindow : Form
     private async Task ChangePresetAsync(object next)
     {
         SyncPresetSelection();
-        if (!CanUseProfile(next as NamedProfile) || next == null || next == configuredSelection && (run != null || SelectedGames() == readyGames))
+        if (!CanUseProfile(next as NamedProfile) || next == null || !missingManual && next == configuredSelection && (run != null || SelectedGames() == readyGames))
             return;
         var named = next as NamedProfile;
         Reachable games = named != null ? named.Games : run != null ? activeGames : SelectedGames();
@@ -796,8 +837,12 @@ internal sealed partial class MainWindow : Form
     private void CommitConfiguration(object item, Reachable games)
     {
         var named = item as NamedProfile;
-        if (item != configuredSelection && (named != null || configuredSelection is NamedProfile))
-            NamedProfiles.Save(profiles, named);
+        if (item != configuredSelection || missingManual)
+        {
+            if (profileStoreError != null) throw new InvalidDataException(profileStoreError);
+            NamedProfiles.Save(profiles, named, item == presets.Items[0] ? null : item as string);
+            missingManual = false;
+        }
         if (named == null && GamesAvailable)
             gamesWarning = GameProfiles.Save(games) ? null : "Настройки игр не сохранены.";
         readyGames = games;
@@ -826,7 +871,7 @@ internal sealed partial class MainWindow : Form
         switchingConfiguration = true;
         presetAudit = new PresetAudit(games, full ? "Полный тест ALT" : repair != null ? "Исправить" :
             fromBackup ? "Возврат резерва" : restore != null ? "Возврат ALT" : "Смена настроек");
-        networkNotice.Visible = false;
+        if (activeDohDetails == null) networkNotice.Visible = false;
         UpdateAction();
         try
         {
@@ -885,9 +930,10 @@ internal sealed partial class MainWindow : Form
                             });
                     else
                     {
-                        result = await AutoPreset.StartChoiceAsync(directory, onlyGamesChanged ? previousChoice : requested,
-                            games, probeGames, required, false, engineStarting, cancellation.Token, presetAudit);
-                        if (onlyGamesChanged && result != null) remember(result);
+                        // For a manually selected BAT the measurements are informational.
+                        // Profiles still protect the services available before the switch.
+                        result = await AutoPreset.StartChoiceAsync(directory, requested,
+                            games, probeGames, required, named == null, engineStarting, cancellation.Token, presetAudit);
                     }
                     if (result != null)
                         run = result.Run;
@@ -1069,7 +1115,7 @@ internal sealed partial class MainWindow : Form
 
     private void AddNamedProfile(NamedProfile profile)
     {
-        NamedProfiles.Save(profiles.Concat(new[] { profile }), configuredSelection as NamedProfile);
+        NamedProfiles.Save(profiles.Concat(new[] { profile }), configuredSelection as NamedProfile, ManualPreset);
         profiles.Add(profile);
         profileList.Items.Add(profile);
         profileList.SelectedItem = profile;
@@ -1167,13 +1213,20 @@ internal sealed partial class MainWindow : Form
     private void ShowNetworkReport(NetworkReport report, string context, string pingDetails = null,
         RobloxDnsAlternative alternative = null)
     {
-        networkDetails = context + " · " + DateTime.Now.ToString("HH:mm") + "\nWindows " + Environment.OSVersion.Version +
+        string time = DateTime.Now.ToString("HH:mm");
+        bool selectingDns = alternative != null && changingDns;
+        if (selectingDns)
+            activeDohDetails = dnsOverride != null && dnsOverride.Confirmed && alternative.CanSuggest
+                ? "Подбор при включении DoH · " + time + "\n" + alternative.Details : null;
+        networkDetails = context + " · " + time + "\nWindows " + Environment.OSVersion.Version +
             " · " + AutoPreset.DnsLabel() + "\n\n" +
             (alternative == null ? "" : alternative.Details + "\n\n") +
+            (selectingDns ? "До включения DoH\n" : "") +
             (alternative != null && alternative.CanSuggest && dnsOverride == null
                 ? "Для переключения нажмите «Включить DoH».\n\n" : "") +
             report.Describe() +
-            (pingDetails == null ? "" : "\n\n" + pingDetails);
+            (pingDetails == null ? "" : "\n\n" + pingDetails) +
+            (!selectingDns && activeDohDetails != null ? "\n\n" + activeDohDetails : "");
         networkNotice.Text = alternative != null && alternative.CanSuggest
             ? dnsOverride == null ? "Альтернативный DNS загрузил обе картинки Roblox" : "DNS включён · " + dnsOverride.Name
             : report.Summary;
@@ -1217,7 +1270,11 @@ internal sealed partial class MainWindow : Form
                 dnsMessage = dnsOutcome = restored ? "Возвращены настройки DNS предыдущего сеанса." : "Сохранены изменения DNS, сделанные вне программы.";
             }
             dnsMismatch = dnsOverride != null && dnsOverride.Confirmed && !dnsOverride.CurrentAdapter();
-            if (dnsOverride == null) dnsRestoreFailed = false;
+            if (dnsOverride == null)
+            {
+                dnsRestoreFailed = false;
+                activeDohDetails = null;
+            }
             dnsReadError = dnsRestoreFailed;
             if (!dnsReadError) dnsRecoveryError = null;
         }
@@ -1275,7 +1332,7 @@ internal sealed partial class MainWindow : Form
                 if (outcome.Accepted) verified = outcome;
                 return outcome;
             }, ChosenProvider);
-            ShowNetworkReport(report, "Проверка до смены DNS", null, alternative);
+            ShowNetworkReport(report, "Подбор DoH", null, alternative);
             dnsMessage = verified == null ? "DoH не включён. Причина в разделе «Диагностика»." : "DoH включён.";
             presetAudit.DnsEvent = verified == null ? "Ошибка DNS · DoH не включён." :
                 "Ошибка DNS · DoH включён, адреса проверены повторно.";
@@ -1466,12 +1523,11 @@ internal sealed partial class MainWindow : Form
                 else if ((verified.Stable & targets) != targets)
                     rejection = "Не все адреса с ошибкой DNS прошли повторную проверку.";
                 else if (regressed != Reachable.None)
-                    rejection = "Часть ранее доступных адресов перестала отвечать стабильно.";
+                    rejection = "Перестали стабильно отвечать: " + string.Join(", ", verified.Results
+                        .Where(row => (row.Probe.Check & regressed) != 0).Select(row => row.Probe.Name)) + ".";
                 else
                 {
                     change.Confirm();
-                    resolverWarning = Preferences.Save("resolver", resolver.Name) ? null :
-                        "Выбор DNS-сервера не сохранён.";
                     rejection = null;
                     break;
                 }
@@ -1506,8 +1562,8 @@ internal sealed partial class MainWindow : Form
             ShowEndpointResults(games, verified.Stable, verified);
             ShowCheckDetails(null, games, verified.Stable, verified);
         }
-        dnsOutcome = "DoH включён · " + resolver.Name + ". Проверка адресов пройдена.";
-        return new DnsVerification(true, retryNote + "Повторная проверка · " + change.Name + "\n" +
+        dnsOutcome = "DoH включён · " + resolver.Name + ". " + verified.Summary;
+        return new DnsVerification(true, retryNote + "После включения DoH · " + change.Name + "\n" +
             verified.DescribeChecks(targets | Reachable.MainSites | Reachable.Controls), verified);
     }
 
@@ -1547,7 +1603,7 @@ internal sealed partial class MainWindow : Form
         using (var cancellation = new CancellationTokenSource())
         {
             diagnosing = cancellation;
-            networkNotice.Visible = false;
+            if (activeDohDetails == null) networkNotice.Visible = false;
             UpdateAction();
             EngineRun measuredRun = run;
             try
@@ -1564,7 +1620,8 @@ internal sealed partial class MainWindow : Form
                 bool reuse = enableDns && baseline != null && dnsOverride == null && !dnsReadError &&
                     baseline.IsCurrent(measuredNetwork, measuredRun, games);
                 Task<NetworkReport> https = reuse ? Task.FromResult(baseline.Report) :
-                    NetworkDiagnostics.InspectAsync(games, enableDns || quick ? 2 : 3, cancellation.Token);
+                    NetworkDiagnostics.InspectAsync(games, enableDns || quick ? 2 : 3, cancellation.Token,
+                        includeDiagnosticSites: !enableDns && !quick && backgroundReason == null);
                 Task<string> icmp = quick || enableDns ? Task.FromResult<string>(null) : PingDiagnostics.InspectAsync(cancellation.Token);
                 NetworkReport report = await https;
                 cancellation.Token.ThrowIfCancellationRequested();
@@ -1617,12 +1674,11 @@ internal sealed partial class MainWindow : Form
                         return new QuickCheck(report, measuredNetwork, measuredRun, games);
                     }
                     string context = measuredRun == null ? "Текущее подключение" : "С активным пресетом";
-                    if (enableDns && dnsOverride != null)
-                        context += " · исходная проверка до смены DNS";
+                    if (enableDns) context += " · подбор DoH";
                     ShowNetworkReport(report, context,
                         ping, alternative);
                     if (enableDns && dnsOverride != null && dnsOverride.Confirmed)
-                        networkNotice.Text = "Повторная проверка пройдена · " + dnsOverride.Name;
+                        networkNotice.Text = "DoH включён · " + dnsOverride.Provider + " · подробности";
                     if (enableDns)
                     {
                         dnsMessage = dnsOverride != null && dnsOverride.Confirmed ?
@@ -1691,7 +1747,9 @@ internal sealed partial class MainWindow : Form
                 dnsOnly && dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
                 partial + " · Включите DoH." :
                 report != null && (report.DnsFailures & expected) != 0 ?
-                partial + " · Ошибка DNS." : partial + " · Подробнее в разделе «Диагностика».",
+                partial + " · Ошибка DNS." : ManualPreset != null ?
+                PresetResult.Describe(checks) + " · Попробуйте другой ALT в «Расширенных»." :
+                partial + " · Подробнее в разделе «Диагностика».",
             full ? theme.Good : theme.Warning);
         UpdateAction();
     }
@@ -1797,7 +1855,7 @@ internal sealed partial class MainWindow : Form
                     return;
                 }
                 Reachable games = SelectedGames();
-                networkNotice.Visible = false;
+                if (activeDohDetails == null) networkNotice.Visible = false;
                 ShowCheckingResults(games);
                 if (named != null && selected == named)
                 {
@@ -1809,15 +1867,7 @@ internal sealed partial class MainWindow : Form
                     await SelectPresetAsync(games, full: full);
                     return;
                 }
-                string preset = (string)selected;
-                presetAudit = new PresetAudit(games, "Ручной запуск");
-                presetAudit.StartAttempt(preset);
-                run = EngineRun.Start(directory, preset, games);
-                driverCleanupNeeded = true;
-                manualStarting = true;
-                startedAt = DateTime.UtcNow;
-                SetStatus("Запуск…", preset, Muted);
-                monitor.Start();
+                StartManual((string)selected, games);
             }
         }
         catch (Exception error)
@@ -1831,6 +1881,18 @@ internal sealed partial class MainWindow : Form
             OpenWindow();
         }
         UpdateAction();
+    }
+
+    private void StartManual(string preset, Reachable games)
+    {
+        presetAudit = new PresetAudit(games, "Ручной запуск");
+        presetAudit.StartAttempt(preset);
+        run = EngineRun.Start(directory, preset, games);
+        driverCleanupNeeded = true;
+        manualStarting = true;
+        startedAt = DateTime.UtcNow;
+        SetStatus("Запуск…", preset, Muted);
+        monitor.Start();
     }
 
     private async Task<bool> ConfirmServiceStopAsync(string[] names)
@@ -1934,7 +1996,7 @@ internal sealed partial class MainWindow : Form
                 else
                 {
                     run = result.Run;
-                    if (games != readyGames || backup != null)
+                    if (games != readyGames || backup != null || missingManual)
                         CommitConfiguration((object)named ?? presets.Items[0], games);
                     if (backup != null) AutoPreset.Remember(result, games, presetAudit);
                     StartMonitoring(result, games);
@@ -1990,6 +2052,8 @@ internal sealed partial class MainWindow : Form
         else monitor.Start(); // startup race or Windows denied process notifications
     }
 
+    private CancellationTokenSource manualProbe;
+
     private async void Poll()
     {
         if (stopping || run == null)
@@ -2009,11 +2073,13 @@ internal sealed partial class MainWindow : Form
                 SetStatus("Движок запущен", "Проверяем доступность адресов · " + preset, Muted);
                 Reachable games = SelectedGames();
                 EngineRun checkedRun = run;
+                var probe = manualProbe = new CancellationTokenSource();
                 try
                 {
                     string startNetwork = AutoPreset.NetworkKey();
                     string startDns = CurrentDnsMode;
-                    NetworkReport report = await NetworkDiagnostics.InspectAsync(games, 2, CancellationToken.None);
+                    NetworkReport report = await NetworkDiagnostics.InspectAsync(games, 2, probe.Token);
+                    probe.Token.ThrowIfCancellationRequested();
                     if (run == checkedRun && !stopping)
                     {
                         CommitConfiguration(configuredSelection, games);
@@ -2034,7 +2100,7 @@ internal sealed partial class MainWindow : Form
                 }
                 catch (Exception)
                 {
-                    if (run == checkedRun && !stopping)
+                    if (!probe.IsCancellationRequested && run == checkedRun && !stopping)
                     {
                         ResetGameResults();
                         SetStatus("Движок запущен", "Не удалось выполнить сетевые проверки.", Muted);
@@ -2045,6 +2111,11 @@ internal sealed partial class MainWindow : Form
 
                         UpdateAction();
                     }
+                }
+                finally
+                {
+                    if (manualProbe == probe) manualProbe = null;
+                    probe.Dispose();
                 }
             }
         }
@@ -2060,6 +2131,7 @@ internal sealed partial class MainWindow : Form
             diagnosing.Cancel();
         if (manualStarting && presetAudit != null) presetAudit.Complete(title);
         stopping = true;
+        if (manualProbe != null) manualProbe.Cancel();
         UpdateAction();
         SetStatus("Остановка…", "Завершаем движок и проверяем WinDivert.", Muted);
         if (run != null)
@@ -2122,6 +2194,7 @@ internal sealed partial class MainWindow : Form
 
     private void ReleaseRun()
     {
+        if (manualProbe != null) manualProbe.Cancel();
         monitor.Stop();
         subscribed = null;
         if (run != null)

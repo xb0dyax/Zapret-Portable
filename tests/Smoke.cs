@@ -36,7 +36,7 @@ internal class DnsNetworkSwitch
     internal static bool shutdown;
     internal static bool RequiresShutdown() { return shutdown; }
     internal static void EndSession() { saved = null; shutdown = false; }
-    internal static bool CanSetDns { get { return true; } }
+    internal static bool CanSetDns = true;
     internal static bool LegacyWindows { get; set; }
     internal bool CurrentAdapter() { return true; }
     internal bool OwnedBySession = true;
@@ -153,7 +153,7 @@ internal sealed partial class MainWindow
         File.WriteAllText(launcher, "old");
         File.WriteAllText(data, "prefs");
         string inventory = ReleasePackage.Launcher + "\nflowseal/bin/fixture.txt";
-        const string version = "1.0.1";
+        const string version = "1.0.2";
         byte[] zip;
         using (var buffer = new MemoryStream())
         {
@@ -170,7 +170,7 @@ internal sealed partial class MainWindow
             byte[] signature = key.SignData(ReleasePackage.SignedMessage(version, zip), "SHA256");
             var package = new ReleasePackage(version, zip, signature, pub, inventory);
             bool failed = false;
-            try { new ReleasePackage("1.0.2", zip, signature, pub, inventory); }
+            try { new ReleasePackage("1.0.3", zip, signature, pub, inventory); }
             catch (System.Security.Cryptography.CryptographicException) { failed = true; }
             Verify(failed, "signature binds release version");
             failed = false;
@@ -244,6 +244,19 @@ internal sealed partial class MainWindow
         await SendFeedbackAsync();
         Verify(feedbackText.Text == "" && !sendFeedback.Enabled && sendFeedback.Text == "Отправлено", "confirmed feedback clears draft");
         ShowPage(8);
+        DnsNetworkSwitch.CanSetDns = false;
+        autoDoh.Checked = true;
+        UpdateLogonSetting(true, false);
+        UpdateAction();
+        Verify(!autoDoh.Enabled && !AutoDohRequested && !dnsShortcut.Enabled && !dnsModeLink.Enabled &&
+            !dnsPicker.Enabled && providerNote.Text == "" && dnsNote.Text.Contains("19041") &&
+            hints.GetToolTip(dnsNote) == dnsNote.Text, "unsupported Windows offers no DoH switch or automatic selection");
+        autoDoh.Checked = false;
+        DnsNetworkSwitch.CanSetDns = true;
+        UpdateLogonSetting(true, false);
+        UpdateAction();
+        Verify(autoDoh.Enabled && dnsShortcut.Enabled && dnsModeLink.Enabled && dnsPicker.Enabled,
+            "supported Windows retains DoH choices");
         dnsPicker.SelectedIndex = 3;
         Verify(ChosenProvider.Name == "Quad9" && Preferences.Read("dns-choice") == "Quad9" &&
             DnsNetworkSwitch.Applied == 0, "picker saves provider without changing DNS");
@@ -254,8 +267,8 @@ internal sealed partial class MainWindow
         ShowPage(0);
         await ToggleRunAsync();
         Verify(activeChoice != null && modeSummary.Text.Contains(Friendly(activeChoice.Base)) &&
-            activeGames == Reachable.None && readings.Count(r => r.Probe.IsPrimary) == 12 && !fix.Visible,
-            "working ALT is visible with 12 main checks");
+            activeGames == Reachable.None && readings.Count(r => r.Probe.IsPrimary) == 7 && !fix.Visible,
+            "working ALT is visible with 7 main checks");
         Snapshot(folder, "release-on");
         ToggleTheme();
         Snapshot(folder, "release-on");
@@ -267,19 +280,49 @@ internal sealed partial class MainWindow
         Close();
         Verify(!Visible && !exitRequested && run != null, "window close keeps tray session");
         int requests = 0;
-        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.1\"}"); };
+        Preferences.Save("available-version", "1.0.3");
+        Preferences.Save("update-day", "2000-01-01");
+        StartUpdateCheck();
+        Verify(availableVersion == null && !trayUpdate.Available, "yesterday's offer hidden before refresh");
+        bool prematureMarker = false;
+        Releases.Transport = delegate {
+            requests++;
+            prematureMarker = Preferences.Read("update-day") == Today;
+            throw new System.IO.IOException("offline");
+        };
+        await CheckUpdatesAsync(false);
+        Verify(requests == 1 && !prematureMarker && retryOnConnection && Preferences.Read("available-version") == "" &&
+            Preferences.Read("update-day") == Today && !trayUpdate.Available, "offline clears old offer, allows retry");
+        Releases.Transport = delegate { requests++; return System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.0.2\"}"); };
         await CheckUpdatesAsync(false);
         await CheckUpdatesAsync(false);
-        Verify(!Visible && requests == 1 && trayUpdate.Available && Preferences.Read("notice-day") == Today,
-            "one daily update check with tray action, no window");
-        Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.0\"}", "1.0.1") == null, "ignore older version");
+        Verify(!Visible && requests == 2 && !retryOnConnection && trayUpdate.Available && Preferences.Read("notice-day") == Today,
+            "one daily update check and one retry with tray action, no window");
+        ShowAvailable(null);
+        StartUpdateCheck();
+        Verify(availableVersion == "1.0.2" && trayUpdate.Available && requests == 2, "same day offer restored without extra request");
+        Verify(Releases.ParseLatest("{\"tag_name\":\"v1.0.1\"}", "1.0.2") == null, "ignore older version");
         OpenWindow();
-        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.1"), "update in opened window");
+        Verify(updateBanner.Visible && updateBanner.Text.Contains("1.0.2"), "update in opened window");
         Snapshot(folder, "release-update");
         FormClosing += delegate(object sender, FormClosingEventArgs e) { e.Cancel = true; };
         exitButton.PerformClick();
         for (int i = 0; i < 50 && (run != null || stopping); i++) await Task.Delay(20);
         Verify(exitRequested && run == null && !stopping, "window exit stops engine");
+        // This fixture disposes the shared single-window fonts. Run it after all snapshots.
+        NamedProfiles.Save(profiles, null, "general (ALT13).bat");
+        using (var missing = new MainWindow(false))
+        {
+            Verify(missing.missingManual && missing.detail.Text.Contains("недоступен"), "missing saved ALT warning");
+            int previousStarts = EngineRun.Starts;
+            await missing.StartAtLogonAsync();
+            Verify(missing.run == null && EngineRun.Starts == previousStarts && missing.status.Text.Contains("пропущен"),
+                "missing manual ALT never starts a substitute at logon");
+            await missing.ChangePresetAsync(missing.presets.Items[0]);
+            string selectedName, manualName;
+            Verify(NamedProfiles.Load(missing.presetNames, out selectedName, out manualName).Length == 1 &&
+                manualName == null && selectedName == null && !missing.missingManual, "explicit auto clears missing ALT without losing profiles");
+        }
     }
 
     private async Task Benchmark()
@@ -351,6 +394,17 @@ internal sealed partial class MainWindow
             }
             Verify(EngineRun.Starts == starts && DnsNetworkSwitch.Applied == dns && DnsNetworkSwitch.saved == null &&
                 Preferences.Read("events") == history, "package self-check is read-only");
+            form.CommitConfiguration(form.presetNames.Single(n => n == "general (ALT13).bat"), Reachable.None);
+        }
+        using (var reopened = new MainWindow(false))
+        {
+            Verify(reopened.ManualPreset == "general (ALT13).bat" && reopened.presets.SelectedItem == reopened.configuredSelection &&
+                reopened.detail.Text.Contains("ALT13"), "ALT13 restored after reopening");
+            reopened.CommitConfiguration(reopened.presets.Items[0], Reachable.None);
+        }
+        using (var automatic = new MainWindow(false))
+        {
+            Verify(automatic.configuredSelection == automatic.presets.Items[0] && !automatic.missingManual, "automatic mode clears manual selection");
         }
         Directory.Move(engine, Path.Combine(folder, "package-fixture"));
     }
@@ -372,7 +426,7 @@ internal sealed partial class MainWindow
     }
 
     private static bool forceLoss, simulateDns, imagesOnly, firstGameFailure, resolvesWithDoh;
-    private static int staleRounds, probeRounds;
+    private static int staleRounds, probeRounds, diagnosticSiteRequests;
     private static int DnsPrompts, DnsAnswer = 1, BackupPrompts, BackupAnswer = 1;
     private string BackupNotice;
     private static Reachable timedOut;
@@ -427,6 +481,18 @@ internal sealed partial class MainWindow
         probeRounds++;
         bool stale = DnsNetworkSwitch.saved != null && staleRounds-- > 0;
         return probes.Select(p => {
+            string host = new Uri(p.Url).Host;
+            if (p.Check == Reachable.None)
+            {
+                diagnosticSiteRequests++;
+                if (host == "www.youtube.com")
+                    return new ProbeReading(false, 50, 0, System.Net.WebExceptionStatus.NameResolutionFailure);
+                if (diagnosticSiteRequests <= 6)
+                    return new ProbeReading(false, 4000, 0, System.Net.WebExceptionStatus.Timeout);
+                if (host == "gateway.discord.gg") return new ProbeReading(true, 426, 404);
+                if (host == "cdn.discordapp.com") return new ProbeReading(true, 337, 403);
+                return new ProbeReading(true, 3159, 200);
+            }
             if ((p.Check & timedOut) != 0 ||
                 (p.Check == Reachable.Control && EngineRun.Starts == controlTimeoutStart))
                 return new ProbeReading(false, 4000, 0, System.Net.WebExceptionStatus.Timeout);
@@ -435,7 +501,7 @@ internal sealed partial class MainWindow
                 EngineRun.Current == "general (ALT3).bat" && p.Check == Reachable.Discord ||
                 forceLoss && p.Check == Reachable.RobloxCover;
             if (compareDnsModes)
-                failed |= (p.Check == Reachable.DiscordCdn &&
+                failed |= (p.Check == Reachable.GoogleStatic &&
                     (EngineRun.Current == "general (ALT2).bat" || DnsNetworkSwitch.saved != null)) ||
                     (DnsNetworkSwitch.saved != null && EngineRun.Current == "general.bat" && p.Check == Reachable.Discord);
             bool dnsFailed = (EngineRun.Starts == dnsFailureStart && DnsNetworkSwitch.saved == null) || stale ||
@@ -513,9 +579,13 @@ internal sealed partial class MainWindow
 
     private async Task CheckRankingScopes(string folder)
     {
-        string path = Path.Combine(folder, "scope.v2.ranking.txt");
+        string path = Path.Combine(folder, "scope.v4.ranking.txt");
         string[] report = { "general (ALT2).bat", "", "Полный тест", AutoPreset.DnsLabel(),
             "Игры: Нет", "Основные адреса:", "[OK] Прошёл · 1. general (ALT2).bat" };
+        File.WriteAllLines(Path.Combine(folder, "old-sites.v3.ranking.txt"), report);
+        File.WriteAllText(Path.Combine(folder, "old-sites.v3.stats-DNS-Windows.txt"),
+            "general (ALT2).bat\t10\t10\t" + DateTime.UtcNow.Ticks);
+        await CheckRankingOrder(folder, "old-sites", Reachable.None, false);
         File.WriteAllLines(path, report);
         await CheckRankingOrder(folder, "scope", Reachable.None, true);
         await CheckRankingOrder(folder, "scope-other", Reachable.None, false);
@@ -534,7 +604,7 @@ internal sealed partial class MainWindow
         LoadRanking();
         Verify(rankingInfo.Text.Contains("DNS изменён"), "previous ranking for another DNS is labeled");
         DnsNetworkSwitch.saved = null;
-        File.WriteAllLines(Path.Combine(folder, "legacy.v2.ranking.txt"), report.Where(line => !line.StartsWith("DNS приложения")));
+        File.WriteAllLines(Path.Combine(folder, "legacy.v4.ranking.txt"), report.Where(line => !line.StartsWith("DNS приложения")));
         await CheckRankingOrder(folder, "legacy", Reachable.None, false);
         LoadRanking();
         Verify(rankingInfo.Text.Contains("DNS не записан"), "legacy ranking is visible without influencing selection");
@@ -583,7 +653,7 @@ internal sealed partial class MainWindow
         Verify(saveWarning.Text.Length == 0 && File.ReadAllText(games) == "0", "game save retry");
 
         using (File.Open(path + ".txt", FileMode.Create, FileAccess.ReadWrite, FileShare.None))
-        using (File.Open(path + ".stats-DNS-Windows.txt", FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        using (File.Open(path + ".v4.stats-DNS-Windows.txt", FileMode.Create, FileAccess.ReadWrite, FileShare.None))
         {
             await ToggleRunAsync();
             Verify(run != null && !run.HasExited && activeChoice != null && action.Text == "Стоп" &&
@@ -596,7 +666,7 @@ internal sealed partial class MainWindow
         string previous = rankText;
         Verify(previous.Length > 0 && saveWarning.Text.Length == 0, "storage retry succeeds");
         await ToggleRunAsync();
-        using (File.Open(path + ".v2.ranking.txt", FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(path + ".v4.ranking.txt", FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             await ToggleRunAsync(true);
             LoadRanking();
@@ -610,16 +680,45 @@ internal sealed partial class MainWindow
             "ranking warning cleared on successful retry");
         await ToggleRunAsync();
 
-        string resolverPath = Path.Combine(settings, "resolver.txt");
+        string resolverPath = Path.Combine(settings, "dns-choice.txt");
         using (File.Open(resolverPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-            await ToggleDnsAsync();
-            Verify(dnsOverride != null && saveWarning.Text.Contains("DNS-сервера"), "DNS resolver preference warning");
+            dnsPicker.SelectedIndex = 2;
+            Verify(ChosenProvider.Name == "Google Public DNS" && saveWarning.Text.Contains("DNS-сервера"), "DNS resolver preference warning");
+        }
+        dnsPicker.SelectedIndex = 0;
+        Verify(Preferences.Read("dns-choice") == "Автоматически" && !saveWarning.Text.Contains("DNS-сервера"), "DNS resolver preference retry");
+        Preferences.Save("resolver", "Google Public DNS");
+        int applied = DnsNetworkSwitch.Applied;
+        await ToggleDnsAsync();
+        Verify(dnsOverride != null && dnsOverride.Provider == "Cloudflare" && DnsNetworkSwitch.Applied == applied + 1 &&
+            networkDetails.Contains("После включения DoH") && networkDetails.Contains("До включения DoH"),
+            "old fallback never overrides automatic Cloudflare first, stop at first success");
+        await ToggleDnsAsync();
+        applied = DnsNetworkSwitch.Applied;
+        staleRounds = 4;
+        await ToggleDnsAsync();
+        Verify(dnsOverride != null && dnsOverride.Provider == "Google Public DNS" && DnsNetworkSwitch.Applied == applied + 2 &&
+            networkDetails.Contains("Cloudflare · Первая проверка") && networkDetails.Contains("YouTube · миниатюра") &&
+            networkDetails.Contains("После включения DoH · Google Public DNS"),
+            "automatic DoH retries Cloudflare before Google and records both attempts");
+        foreach (string reason in new[] { "После выхода из сна", "После смены сети" })
+        {
+            await DiagnoseNetworkAsync(quick: true, backgroundReason: reason);
+            Verify(networkDetails.StartsWith(reason) && networkDetails.Contains("Подбор при включении DoH") &&
+                networkDetails.IndexOf("Cloudflare · Первая проверка") >= 0 &&
+                networkDetails.IndexOf("Cloudflare · Первая проверка") == networkDetails.LastIndexOf("Cloudflare · Первая проверка") &&
+                DnsNetworkSwitch.Applied == applied + 2, "single original DoH selection retained " + reason);
         }
         await ToggleDnsAsync();
+        Verify(activeDohDetails == null, "forget provider attempts on DNS restore");
+        dnsPicker.SelectedIndex = 1;
+        applied = DnsNetworkSwitch.Applied;
+        staleRounds = 4;
         await ToggleDnsAsync();
-        Verify(dnsOverride != null && !saveWarning.Text.Contains("DNS-сервера"), "DNS resolver preference retry");
-        await ToggleDnsAsync();
+        Verify(dnsOverride == null && DnsNetworkSwitch.Applied == applied + 1 && !networkDetails.Contains("Google Public DNS"),
+            "explicit Cloudflare failure restores DNS without switching providers");
+        dnsPicker.SelectedIndex = 0;
 
         DnsNetworkSwitch.saved = new DnsNetworkSwitch { Provider = "Cloudflare" };
         DnsNetworkSwitch.restoreFailure = new IOException("Снимок заблокирован.");
@@ -680,11 +779,27 @@ internal sealed partial class MainWindow
             !NetworkProbe.ValidGateway("{}") && !NetworkProbe.ValidGateway("<html>"), "Discord Gateway payload");
         var common = NetworkDiagnostics.SelectedProbes(Reachable.None);
         var main = common.Where(p => (p.Check & Reachable.MainSites) != 0).ToArray();
-        Verify(main.Length == 12 && main.Select(p => new Uri(p.Url).Host).Distinct().Count() == 12 &&
-            main.Any(p => new Uri(p.Url).Host == "www.cloudflare.com") &&
-            main.Any(p => new Uri(p.Url).Host == "www.youtube.com") &&
+        Verify(main.Length == 7 && main.Select(p => new Uri(p.Url).Host).Distinct().Count() == 7 &&
+            main.Single(p => (p.Check & Reachable.DiscordSites) != 0).Url == "https://discord.com/api/v10/gateway" &&
+            main.Single(p => p.Check == Reachable.CloudflareCdn).Url.StartsWith("https://cdnjs.cloudflare.com/") &&
             main.Single(p => p.Check == Reachable.YouTube).Url.StartsWith("https://i.ytimg.com/") &&
-            common.Length == 14, "12 main sites and two auxiliary probes");
+            common.Length == 8, "7 main sites and one routine control");
+        var detailed = await NetworkDiagnostics.InspectAsync(Reachable.None, 3, CancellationToken.None,
+            includeDiagnosticSites: true);
+        string details = detailed.Describe();
+        int extraIndex = details.IndexOf("Дополнительные проверки");
+        Verify(diagnosticSiteRequests == 18 && extraIndex > 0 &&
+            details.IndexOf("Discord · Gateway API — Прошло") >= 0 &&
+            details.IndexOf("Discord · Gateway — Неясно · тайм-аут / HTTP 404") > extraIndex &&
+            details.IndexOf("Discord · CDN — Неясно · тайм-аут / HTTP 403") > extraIndex &&
+            details.IndexOf("Discord · сайт") > extraIndex && details.IndexOf("Discord · обновления") > extraIndex &&
+            details.IndexOf("YouTube · сайт — Ошибка DNS") > extraIndex &&
+            details.IndexOf("Cloudflare · сайт — Неясно") > extraIndex &&
+            detailed.DnsFailures == Reachable.None && detailed.Unclear == Reachable.None &&
+            detailed.Summary.Contains("Все основные проверки HTTPS прошли") &&
+            !detailed.DescribeReadings(true).Contains("YouTube · сайт") &&
+            !detailed.DescribeReadings(true).Contains("Cloudflare · сайт"),
+            "site DNS failure and mixed timeout/200 are confined to manual report details");
         Verify(GameProfiles.Catalog.Length == 4 && GameProfiles.Catalog.All(game =>
             NetworkDiagnostics.SelectedProbes(game.Checks).Length == common.Length + game.Probes.Length &&
             game.Probes.All(p => NetworkDiagnostics.SelectedProbes(game.Checks).Contains(p))), "isolated game probes");
@@ -802,7 +917,7 @@ internal sealed partial class MainWindow
         int roundsBeforeReport = probeRounds, startsBeforeReport = EngineRun.Starts, dnsBeforeReport = DnsNetworkSwitch.Applied;
         string support = SupportReport();
         await Task.Delay(130);
-        Verify(support.Contains("Основные проверки · 12 из 12") && support.Contains("Разных базовых ALT · 4") &&
+        Verify(support.Contains("Основные проверки · 7 из 7") && support.Contains("Разных базовых ALT · 4") &&
             support.Contains("Попыток запуска · 5") && support.Contains("Google · 2 из 2") &&
             support.IndexOf("Дополнительные проверки") > 0 &&
             support.IndexOf("example.com") > support.IndexOf("Дополнительные проверки") &&
@@ -871,7 +986,7 @@ internal sealed partial class MainWindow
             configuredSelection == presets.Items[0], "apply once without editing named profile");
         var before = activeChoice;
         forceLoss = true;
-        await ChangePresetAsync("general (ALT3).bat");
+        await ChangePresetAsync(new NamedProfile("Проверка отката", new PresetChoice("general (ALT3).bat"), activeGames));
         Verify(activeChoice.Base == before.Base && status.Text.Contains("Вернули") && checkDetails.Contains("обложка") &&
             cells[Reachable.Discord].Text.Contains("Прошло"), "regression rollback with remaining failure");
         Snapshot(folder, "rollback");
@@ -1210,13 +1325,13 @@ internal sealed partial class MainWindow
 
         DnsAnswer = 0;
         compareDnsModes = true;
-        timedOut = Reachable.CloudflareWeb;
+        timedOut = Reachable.CloudflareCdn;
         foreach (bool fullRanking in new[] { true, false })
         {
             AutoPreset.TestNetwork = fullRanking ? "mixed-dns-ranking" : "mixed-dns-partial";
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".txt"),
                 "general.bat\t0\treuse-v2");
-            string previousRanking = Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".v2.ranking.txt");
+            string previousRanking = Path.Combine(Path.GetDirectoryName(oldFile), AutoPreset.TestNetwork + ".v4.ranking.txt");
             File.WriteAllLines(previousRanking, new[] { "general (ALT2).bat", "general (ALT4).bat", "", "Полный тест", AutoPreset.DnsLabel() });
             var attempts = new System.Collections.Generic.List<string>();
             EngineRun.OnStart = attempts.Add;
@@ -1230,7 +1345,7 @@ internal sealed partial class MainWindow
             Verify(run != null && dnsOverride != null && DnsPrompts == prompts + 1 &&
                 EngineRun.Starts == consentStarts + 2 + presetNames.Length + 1 &&
                 activeChoice.Base == "general (ALT2).bat" &&
-                (activeChecks & Reachable.MainSites) == (Reachable.MainSites & ~(Reachable.CloudflareWeb | Reachable.DiscordCdn)),
+                (activeChecks & Reachable.MainSites) == (Reachable.MainSites & ~(Reachable.CloudflareCdn | Reachable.GoogleStatic)),
                 fullRanking ? "full ranking restarts after DoH on second ALT" :
                     "partial selection discards the stronger pre-DoH result");
             if (fullRanking)
@@ -1250,12 +1365,12 @@ internal sealed partial class MainWindow
         DnsAnswer = 1;
 
         AutoPreset.TestNetwork = "timeout";
-        timedOut = Reachable.CloudflareWeb;
+        timedOut = Reachable.CloudflareCdn;
         consentStarts = EngineRun.Starts;
         prompts = DnsPrompts;
         await ToggleRunAsync();
         Verify(run != null && EngineRun.Starts == consentStarts + presetNames.Length + 1 && DnsPrompts == prompts &&
-            detail.Text.Contains("11/12") && detail.Text.Contains("www.cloudflare.com"),
+            detail.Text.Contains("6/7") && detail.Text.Contains("cdnjs.cloudflare.com"),
             "HTTPS timeout falls back to the best partial ALT without a DNS offer");
         timedOut = Reachable.None;
         await ToggleRunAsync();
@@ -1339,7 +1454,7 @@ internal sealed partial class MainWindow
         autoAlt.Checked = true;
         autoDoh.Checked = false;
         AutoPreset.TestNetwork = "backup";
-        string stats = Path.Combine(Path.GetDirectoryName(oldFile), "backup.stats-DNS-Windows.txt");
+        string stats = Path.Combine(Path.GetDirectoryName(oldFile), "backup.v4.stats-DNS-Windows.txt");
         File.WriteAllLines(stats, new[] {
             "general.bat\t10\t9\t" + DateTime.UtcNow.Ticks,
             "general (ALT2).bat\t5\t2\t" + DateTime.UtcNow.Ticks,
@@ -1369,7 +1484,7 @@ internal sealed partial class MainWindow
             "confirmed DNS change and live restore");
         await ToggleDnsAsync();
         Verify(SaveBackup().Contains("сохранён"), "save backup with DoH");
-        string dohStats = Path.Combine(Path.GetDirectoryName(oldFile), "backup.stats-Cloudflare-DoH.txt");
+        string dohStats = Path.Combine(Path.GetDirectoryName(oldFile), "backup.v4.stats-Cloudflare-DoH.txt");
         File.WriteAllText(dohStats, "general (ALT2).bat\t3\t3\t" + DateTime.UtcNow.Ticks);
         await ToggleRunAsync();
         await ToggleRunAsync();
@@ -1380,7 +1495,7 @@ internal sealed partial class MainWindow
         Verify(activeChoice.Base == "general (ALT2).bat", "repeat selection keeps the preferred DoH ALT");
         await ToggleDnsAsync();
         await SwitchConfigurationAsync(presetNames[1], Reachable.None);
-        timedOut = Reachable.CloudflareWeb;
+        timedOut = Reachable.CloudflareCdn;
         await RestoreBackupAsync();
         Verify(run != null && activeChoice.Base == presetNames[1] && dnsOverride == null && !CanSaveBackup,
             "failed backup restores original ALT and DNS and prevents saving partial results");
@@ -1402,6 +1517,7 @@ internal sealed partial class MainWindow
         await ToggleRunAsync();
         await CheckStorageFailures(Path.GetDirectoryName(oldFile));
         await CheckRankingScopes(Path.GetDirectoryName(oldFile));
+        Verify(diagnosticSiteRequests == 18, "ALT, ranking, repair and DoH never contact the six diagnostic sites");
         await CheckLaunchAndRepairSafety();
         await CheckRepairDialogs("accept", new[] { RepairAccept }, new[] { "general.bat" });
         await CheckRepairDialogs("next", new[] { RepairNext, RepairAccept },
@@ -1421,9 +1537,43 @@ internal sealed partial class MainWindow
         Verify(configuredSelection == presets.Items[2] && run == null, "manual selection for start");
         await ToggleRunAsync();
         Poll();
+        Verify(manualProbe != null, "manual checks pending");
+        var pendingProbe = manualProbe.Token;
+        await ToggleRunAsync();
+        Verify(pendingProbe.IsCancellationRequested && run == null, "stop cancels manual checks");
+        await ToggleRunAsync();
+        Poll();
         for (int i = 0; i < 30 && activeChoice == null; i++) await Task.Delay(25);
         Verify(activeChoice != null && activeChoice.Base == presetNames[1], "manual launch");
+        int manualStarts = EngineRun.Starts;
+        await ChangePresetAsync(presetNames[2]);
+        Verify(activeChoice.Base == presetNames[2] && EngineRun.Starts == manualStarts + 1 &&
+            configuredSelection == presets.SelectedItem && (string)presets.SelectedItem == presetNames[2] &&
+            (activeChecks & Reachable.Discord) == 0 && !CanSaveBackup && detail.Text.Contains("6/7"),
+            "manual switch keeps a weaker ALT and reports the failed API");
+        await ChangePresetAsync(presetNames[3]);
+        Verify(run != null && activeChoice.Base == presetNames[3] && EngineRun.Starts == manualStarts + 2 &&
+            activeChecks == Reachable.None && status.Text.Contains("Проверки не прошли") && detail.Text.Contains("Попробуйте другой ALT"),
+            "manual ALT stays running even when all HTTPS checks fail");
+        EngineRun.OnStart = preset => { if (preset == presetNames[0]) throw new IOException("test"); };
+        try { await ChangePresetAsync(presetNames[0]); }
+        finally { EngineRun.OnStart = null; }
+        Verify(run != null && activeChoice.Base == presetNames[3] && status.Text.Contains("Вернули"),
+            "real launch failure still restores the previous manual ALT");
         await ToggleRunAsync();
+        startup.Checked = true;
+        using (var reopened = new MainWindow(false))
+        {
+            Verify(reopened.ManualPreset == presetNames[3], "failed switch preserves saved ALT");
+            int beforeLogon = EngineRun.Starts;
+            await reopened.StartAtLogonAsync();
+            reopened.Poll();
+            for (int i = 0; i < 40 && reopened.activeChoice == null; i++) await Task.Delay(25);
+            Verify(EngineRun.Starts == beforeLogon + 1 && reopened.activeChoice != null && reopened.activeChoice.Base == presetNames[3] &&
+                reopened.activeChecks == Reachable.None, "logon keeps manual ALT at 0/7");
+            await reopened.ToggleRunAsync();
+        }
+        EngineRun.Current = null; // Do not simulate ALT4's outage after the engine has stopped.
         startup.Checked = true;
         await ToggleDnsAsync();
         Verify(LogonStartup.Enabled && dnsOverride != null && dnsSafety.Enabled, "removal setup");

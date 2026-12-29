@@ -107,7 +107,8 @@ internal sealed partial class MainWindow
         fix.Enabled = canEdit && !HasPendingGames;
         foreach (var button in helpButtons) button.Enabled = fix.Enabled;
         resultAdvice.Text = HasPendingGames ? "Сначала примените или отмените выбор игр." :
-            readings.Any(r => r.Dns && r.Probe.IsPrimary) && dnsOverride == null ? "Адреса не найдены. Попробуйте включить DoH." :
+            readings.Any(r => r.Dns && r.Probe.IsPrimary) && dnsOverride == null && !dnsReadError && DnsNetworkSwitch.CanSetDns ?
+                "Адреса не найдены. Попробуйте включить DoH." :
             readings.Any(r => !r.Passed && r.Probe.IsPrimary) ? "Есть проблемы. Проверим, что можно исправить." :
             readings.Length == 0 ? "Результаты появятся после запуска." : "Проверяем связь с сайтами. Видео и голос можно проверить в приложении.";
     }

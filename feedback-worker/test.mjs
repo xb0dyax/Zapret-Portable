@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 
 const allow = { limit: async () => ({ success: true }) }
 const env = { BOT_TOKEN: "mock", CHAT_ID: "123", SENDER: allow, TOTAL: allow }
-const form = { kind: 1, contact: "", text: "Отзыв", version: "1.0.0" }
+const form = { kind: 1, contact: "", text: "Отзыв", version: "1.0.1" }
 let calls = 0
 const send = async (delta = {}, settings = env, receipt = true, redirect = false) => {
   const body = JSON.stringify({ ...form, ...delta })
@@ -16,7 +16,7 @@ const send = async (delta = {}, settings = env, receipt = true, redirect = false
     assert.equal(url, "https://api.telegram.org/botmock/sendMessage")
     assert.equal(opts.redirect, "manual")
     assert.equal(payload.chat_id, "123")
-    assert.match(payload.text, /Предложение.*1\.0\.0/)
+    assert.match(payload.text, /Предложение.*1\.0\.1/)
     assert.ok(!opts.body.includes("192.0.2.1") && !opts.body.includes("mock"))
     if (redirect) return Response.redirect("https://example.invalid/unexpected", 307)
     return Response.json({ ok: receipt, result: { chat: { id: 123 }, message_id: 23 } })

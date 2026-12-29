@@ -327,7 +327,7 @@ internal sealed partial class MainWindow
     {
         var row = checkRows.SelectedItem as ProbeResult;
         if (row != null) ShowText(row.Probe.Name, row.Probe.Url + "\n\n" + row.State + "\n" + row.Detail.Replace(" / ", "\n") +
-            (row.Dns ? "\n\nПовторная ошибка DNS. Откройте «Диагностика» → «Проверить сеть» для диагностики." : "") +
+            (row.Dns ? "\n\nОшибка DNS повторилась. Чтобы проверить остальные адреса, откройте «Диагностика» → «Сеть и отчёты» → «Проверить сеть»." : "") +
             (row.Probe.HostOnly ? "\n\nПроверяем только связь с сервером. Даже если он ответил, нужная страница может быть недоступна." : ""));
     }
 
@@ -546,9 +546,10 @@ internal sealed partial class MainWindow
         Subtitle(system, "При входе в Windows", 20, 13);
         startup = Put(system, new SettingToggle { Text = "Запускать программу в трее", Font = Face(11, true) }, 14, 50, 726, 48);
         startup.CheckedChanged += delegate { if (!updatingStartup) UpdateLogonSetting(startup.Checked, false); };
-        autoAlt = StartupOption(system, "Запускать последний рабочий ALT", "auto-alt", true, 100);
-        autoDoh = StartupOption(system, "Включать защищённый DNS (DoH)", "auto-doh", false, 150);
-        Caption(system, "Сначала нажмите «Старт» на обзоре, чтобы программа запомнила рабочий ALT.", 22, 202, 704, 40);
+        autoAlt = StartupOption(system, "Запускать выбранный ALT или профиль", "auto-alt", true, 100);
+        autoDoh = StartupOption(system, DnsNetworkSwitch.CanSetDns ? "Включать защищённый DNS (DoH)" :
+            "DoH недоступен в этой версии Windows", "auto-doh", false, 150);
+        Caption(system, "В режиме автоподбора запускается последний рабочий ALT.", 22, 202, 704, 40);
         serviceNotice = Caption(system, "", 22, 239, 700, 44, 10, "tone");
         var about = Card(pages[4], 472, 192);
         Subtitle(about, "Zapret Portable  " + ProductRelease.Version, 20, 18);
@@ -583,10 +584,12 @@ internal sealed partial class MainWindow
 
     private void UpdateModeButton()
     {
-        applyMode.Enabled = presets.Enabled && presets.SelectedItem != null && presets.SelectedItem != configuredSelection;
+        applyMode.Enabled = presets.Enabled && presets.SelectedItem != null && (missingManual || presets.SelectedItem != configuredSelection);
         applyMode.Text = run == null ? "Выбрать для старта" : "Применить режим";
-        settingsNote.Text = run == null ? "Вручную проверим один ALT. При автоподборе остановимся на первом рабочем." :
-            "Связь может прерваться. Если станет хуже, попробуем вернуть прежний ALT.";
+        settingsNote.Text = presets.SelectedIndex <= 0 ?
+            "При автоподборе остановимся на первом рабочем ALT." :
+            presets.SelectedItem is NamedProfile ? "Если связь ухудшится, попробуем вернуть прежний ALT." :
+            "Запомним этот ALT после применения. Проверки не переключат его автоматически.";
     }
 
     private void PaintResults(Reachable games, bool checking, Reachable? checks, NetworkReport report)
@@ -721,7 +724,7 @@ internal sealed partial class MainWindow
             recover ? dnsRecoveryError ?? "Если восстановление не удаётся, откройте раздел «Диагностика»." :
             dnsMismatch ? "Настройки сохранены для другого подключения." :
             dnsOverride != null && dnsOverride.Plain ? "Вернём прежние настройки." :
-            dnsOverride != null && dnsErrors ? "Некоторые адреса всё ещё не найдены. Откройте «Диагностика» → «Проверить сеть»." :
+            dnsOverride != null && dnsErrors ? "Некоторые адреса не найдены. Откройте «Диагностика» → «Сеть и отчёты» → «Проверить сеть»." :
             dnsErrors && dnsOverride == null && (dnsRestored || dnsMessage == null) ?
             "После включения DoH проверим проблемные адреса. При выходе вернём прежний DNS." :
             dnsMessage ?? (dnsOverride != null ? "Чтобы вернуть прежний DNS, выключите DoH или нажмите «Выход»." :
@@ -779,11 +782,15 @@ internal sealed partial class MainWindow
             dnsFeedback.Text = "В этой версии Windows доступна только диагностика.";
             dnsShortcut.Enabled = dnsModeLink.Enabled = false;
             dnsShortcut.Text = dnsModeLink.Text = "Только диагностика";
-            homeDns.Text = dnsNote.Text = "Смена DNS доступна с Windows 10 сборки 19041. Сравнить ответы DoH можно в диагностике сети.";
+            homeDns.Text = dnsNote.Text = "Для включения DoH нужна Windows 10 сборки 19041 или новее.";
+            hints.SetToolTip(homeDns, homeDns.Text);
+            hints.SetToolTip(dnsNote, dnsNote.Text);
+            hints.SetToolTip(dnsFeedback, dnsFeedback.Text);
         }
         dnsPicker.Enabled = dnsModeLink.Enabled && dnsOverride == null && !dnsReadError;
-        providerNote.Text = dnsOverride != null ? "Чтобы сменить сервер, сначала выключите DoH." :
-            ChosenProvider == null ? "Подберём доступный сервер при включении DoH." : "При включении проверим только " + ChosenProvider.Name + ".";
+        providerNote.Text = !DnsNetworkSwitch.CanSetDns && dnsOverride == null ? "" :
+            dnsOverride != null ? "Чтобы сменить сервер, сначала выключите DoH." :
+            ChosenProvider == null ? "Сначала проверим Cloudflare, затем Google и Quad9." : "При включении проверим только " + ChosenProvider.Name + ".";
         repeat.Visible = readings.Length > 0 || diagnosing != null;
         openChecks.Visible = readings.Length > 0;
         repeat.Enabled = refreshChecks.Enabled = diagnoseLink.Enabled;

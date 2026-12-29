@@ -1,4 +1,4 @@
-param([string]$ArchiveName = 'Zapret-Portable-v1.0.0.zip', [switch]$FromDohArchive, [string]$PublicKey, [string]$FeedbackUrl, [string]$FlowsealDirectory)
+param([string]$ArchiveName = 'Zapret-Portable-v1.0.1.zip', [switch]$FromDohArchive, [string]$PublicKey, [string]$FeedbackUrl, [string]$FlowsealDirectory)
 
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot

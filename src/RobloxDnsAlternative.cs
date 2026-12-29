@@ -29,8 +29,8 @@ internal sealed partial class RobloxDnsAlternative
         {
             var attempts = new List<string>();
             if (DnsNetworkSwitch.LegacyWindows) attempts.Add("Windows 10 · локальный DoH до выхода из приложения.");
-            string preferred = Preferences.Read("resolver");
-            foreach (var candidate in Resolvers.Where(r => provider == null || r == provider).OrderByDescending(r => r.Name == preferred))
+            // A fallback on a previous connection must not override the automatic order.
+            foreach (var candidate in Resolvers.Where(r => provider == null || r == provider))
             {
                 token.ThrowIfCancellationRequested();
                 var outcome = await activate(candidate);
