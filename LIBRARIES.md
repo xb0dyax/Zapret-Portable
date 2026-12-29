@@ -1,10 +1,10 @@
-# Компоненты Zapret Portable 1.0.0 для Windows x64
+# Компоненты Zapret Portable 1.0.1 для Windows x64
 
-Архив `Library-Sources-v1.0.0.zip` в [выпуске 1.0.0](https://github.com/xb0dyax/Zapret-Portable/releases/tag/v1.0.0) предназначен для изучения и сборки библиотек. Для запуска программы он не нужен. В нём лежат два архива с исходниками, рецепт Cygwin, этот документ, уведомления и тексты лицензий GNU. Лицензия MIT оболочки относится к собственному коду проекта.
+Архив `Library-Sources-v1.0.1.zip` для [планируемого выпуска](https://github.com/xb0dyax/Zapret-Portable/releases) предназначен для изучения и сборки библиотек. Для запуска программы он не нужен. В нём лежат два архива с исходниками, рецепт Cygwin, этот документ, уведомления и тексты лицензий GNU. Лицензия MIT оболочки относится к собственному коду проекта.
 
 ## Как проверить происхождение файлов
 
-Основа — [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/tree/7c8937de28e0cf6534e565f2ee3820450018e7f0). Сборка оболочки проверяет 71 файл, включая адаптированные BAT. См. [перечень SHA-256](https://github.com/xb0dyax/Zapret-Portable/blob/v1.0.0/flowseal-files.sha256). Для четырёх двоичных файлов из папки `flowseal/bin` получены те же хеши, что в [перечне zapret2 v1.0.7](https://github.com/bol-van/zapret2/releases/download/v1.0.7/sha256sum.txt) для `windows-x86_64`.
+Основа — [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/tree/7c8937de28e0cf6534e565f2ee3820450018e7f0). Сборка оболочки проверяет 71 файл, включая адаптированные BAT. См. [перечень SHA-256](https://github.com/xb0dyax/Zapret-Portable/blob/main/flowseal-files.sha256). Для четырёх двоичных файлов из папки `flowseal/bin` получены те же хеши, что в [перечне zapret2 v1.0.7](https://github.com/bol-van/zapret2/releases/download/v1.0.7/sha256sum.txt) для `windows-x86_64`.
 
 | Файл | SHA-256 |
 |---|---|
